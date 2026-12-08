@@ -2155,12 +2155,26 @@ class SCMB_Blocks {
      * @return bool True if syntax appears valid
      */
     private function is_valid_javascript_syntax($js) {
-        // Remove comments and strings to avoid false positives
-        $js_cleaned = preg_replace('(/\*.*?\*/)', '', $js); // Remove multi-line comments
-        $js_cleaned = preg_replace('(//.*)', '', $js_cleaned); // Remove single-line comments
-        $js_cleaned = preg_replace('("(?:\\.|[^"\\])*")', '""', $js_cleaned); // Remove strings
-        $js_cleaned = preg_replace("('(?:\\.|[^'\\])*')", "''", $js_cleaned); // Remove strings
-        
+        $js = (string) $js;
+
+        // Remove comments and string literals in a single left-to-right pass so
+        // that "//" inside a string (e.g. a URL) isn't mistaken for a comment and
+        // quotes inside comments aren't mistaken for strings. String literals
+        // cannot span lines, so newlines are excluded from their bodies.
+        $js_cleaned = preg_replace_callback(
+            '~/\*.*?\*/|//[^\r\n]*|"(?:\\\\.|[^"\\\\\r\n])*"|\'(?:\\\\.|[^\'\\\\\r\n])*\'~s',
+            function ($matches) {
+                $first = $matches[0][0];
+                return ('"' === $first || "'" === $first) ? $first . $first : '';
+            },
+            $js
+        );
+
+        // Fall back to the raw source if PCRE fails (e.g. backtrack limit).
+        if (!is_string($js_cleaned)) {
+            $js_cleaned = $js;
+        }
+
         // Basic checks for balanced brackets
         $open_braces = substr_count($js_cleaned, '{') + substr_count($js_cleaned, '[') + substr_count($js_cleaned, '(');
         $close_braces = substr_count($js_cleaned, '}') + substr_count($js_cleaned, ']') + substr_count($js_cleaned, ')');
