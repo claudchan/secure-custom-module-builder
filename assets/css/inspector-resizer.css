@@ -33,6 +33,24 @@ body.scmb-wide-inspector .block-editor-block-inspector {
 }
 
 /* -----------------------------------------------------------------------
+ * Closed state — core keeps the outer skeleton column mounted after the
+ * sidebar is toggled off and only removes the inner
+ * .interface-complementary-area__fill. Without this rule the forced width
+ * above keeps an empty white column (with the drag handle) on screen.
+ * :not(:has()) adds one class of specificity, so this beats the width rules
+ * above and in the small-screen media query below.
+ * --------------------------------------------------------------------- */
+body.scmb-wide-inspector .interface-interface-skeleton__sidebar:not(:has(.interface-complementary-area__fill)) {
+    width: 0 !important;
+    max-width: 0 !important;
+    min-width: 0 !important;
+}
+
+body.scmb-wide-inspector .interface-interface-skeleton__sidebar:not(:has(.interface-complementary-area__fill)) .scmb-drag-resize {
+    display: none;
+}
+
+/* -----------------------------------------------------------------------
  * Drag handle — rendered on the LEFT edge of the sidebar.
  * --------------------------------------------------------------------- */
 .scmb-drag-resize {

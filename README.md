@@ -5,7 +5,7 @@ Tags: blocks, acf, gutenberg, module builder, custom blocks
 Requires at least: 6.0  
 Tested up to: 7.1.2  
 Requires PHP: 8.5  
-Stable tag: 1.0.30  
+Stable tag: 1.0.31  
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -43,6 +43,10 @@ Once activated, navigate to **Module Builder** in the WordPress admin sidebar.
 * **View sitewide usage:** Go to **Module Builder > Module Insights** to see where each module is used across the site.
 
 ## Changelog
+
+### 1.0.31
+* Fixed the resizable Block Inspector leaving an empty white column (with the drag handle) on screen after the sidebar is toggled closed.
+Core keeps the outer sidebar column mounted when no panel is open, so the forced width now applies only while a panel is present.
 
 ### 1.0.30
 * Fixed a broken regular expression in the module JavaScript validator that logged "missing terminating ] for character class" warnings and null-argument deprecation notices on every page load for modules with custom JavaScript.
