@@ -70,6 +70,17 @@ class SCMB_Import_Export {
             }
         }
 
+        if (
+            null === $notice
+            && isset($_GET['scmb_export_error'], $_GET['_scmb_notice_nonce'])
+            && wp_verify_nonce(sanitize_text_field(wp_unslash($_GET['_scmb_notice_nonce'])), 'scmb_export_notice')
+        ) {
+            $notice = [
+                'type' => 'error',
+                'message' => __('No modules matched your export choice, so nothing was downloaded. Select at least one module.', 'secure-custom-module-builder'),
+            ];
+        }
+
         $modules = $this->get_all_modules();
         ?>
         <div class="wrap scmb-import-export-wrap">
@@ -252,6 +263,25 @@ class SCMB_Import_Export {
                 list-style: disc;
                 margin-left: 20px;
             }
+            .scmb-import-scripts {
+                margin: 16px 0;
+                padding: 12px 16px;
+                background: #fcf9e8;
+                border-left: 4px solid #dba617;
+            }
+            .scmb-import-scripts summary {
+                cursor: pointer;
+                font-weight: 600;
+            }
+            .scmb-import-code {
+                max-height: 240px;
+                overflow: auto;
+                padding: 10px;
+                background: #fff;
+                border: 1px solid #dcdcde;
+                white-space: pre-wrap;
+                word-break: break-word;
+            }
             @media (max-width: 1100px) {
                 .scmb-migration-grid {
                     grid-template-columns: 1fr;
@@ -269,11 +299,21 @@ class SCMB_Import_Export {
                 var scopeRadios = document.querySelectorAll('input[name="module_scope"]');
                 var checkboxes = fieldset.querySelectorAll('input[type="checkbox"]');
                 var countEl = fieldset.querySelector('.scmb-module-checklist-count');
+                var form = fieldset.closest('form');
+                var submitButton = form ? form.querySelector('[type="submit"]') : null;
 
                 function updateCount() {
                     var checked = fieldset.querySelectorAll('input[type="checkbox"]:checked').length;
+                    var checkedScope = document.querySelector('input[name="module_scope"]:checked');
+                    var isSpecific = !!checkedScope && 'specific' === checkedScope.value;
+
                     if (countEl) {
                         countEl.textContent = selectedLabel.replace('%d', checked);
+                    }
+
+                    // An empty "specific" export would download a package that can't be imported.
+                    if (submitButton) {
+                        submitButton.disabled = isSpecific && 0 === checked;
                     }
                 }
 
@@ -289,6 +329,8 @@ class SCMB_Import_Export {
                     if (isSpecific && checkboxes.length) {
                         checkboxes[0].focus();
                     }
+
+                    updateCount();
                 }
 
                 scopeRadios.forEach(function (radio) {
@@ -332,6 +374,17 @@ class SCMB_Import_Export {
             : [];
 
         $modules = $this->get_modules_for_export($scope, $selected_ids);
+
+        if (empty($modules)) {
+            wp_safe_redirect(add_query_arg([
+                'post_type' => 'scmb_module',
+                'page' => $this->page_slug,
+                'scmb_export_error' => 'empty',
+                '_scmb_notice_nonce' => wp_create_nonce('scmb_export_notice'),
+            ], admin_url('edit.php')));
+            exit;
+        }
+
         $package = $this->build_export_package($modules);
         $json = wp_json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 
@@ -426,7 +479,12 @@ class SCMB_Import_Export {
         }
 
         delete_transient($this->get_import_transient_key($token));
-        $result = $this->import_package($payload['package'], $payload['mode']);
+        $approve_js = !empty($_POST['scmb_approve_js']);
+        $result = $this->import_package($payload['package'], $payload['mode'], $approve_js);
+
+        if (!empty($result['failed'])) {
+            return [['type' => 'error', 'message' => __('Import failed. No modules were changed.', 'secure-custom-module-builder')], $result];
+        }
 
         return [['type' => 'success', 'message' => __('Import finished.', 'secure-custom-module-builder')], $result];
     }
@@ -466,7 +524,9 @@ class SCMB_Import_Export {
                 'module_category' => $this->get_module_value($module_id, 'module_category'),
                 'module_icon' => $this->get_module_value($module_id, 'module_icon'),
                 'module_description' => $this->get_module_value($module_id, 'module_description'),
-                'module_preview_image' => $this->sanitize_attachment_id($this->get_module_value($module_id, 'module_preview_image')),
+                // Raw value keeps "" vs "0"; the URL lets another site find (or drop) the image.
+                'module_preview_image' => $this->export_preview_image_id($module_id),
+                'module_preview_image_url' => $this->export_preview_image_url($module_id),
                 'module_status' => (bool) $this->get_module_value($module_id, 'module_status'),
                 'module_single_instance' => (bool) $this->get_module_value($module_id, 'module_single_instance'),
                 'module_compact_code' => (bool) $this->get_module_value($module_id, 'module_compact_code'),
@@ -481,50 +541,178 @@ class SCMB_Import_Export {
     }
 
     /**
-     * Analyze import impact.
+     * Supported package schema major version.
+     */
+    const SCHEMA_MAJOR = '1';
+
+    /**
+     * Work out exactly what an import would do, without writing anything.
+     *
+     * The preview and the import both use this plan, so the preview always
+     * matches the result. A package with errors is rejected as a whole.
+     *
+     * @param array  $package Import package.
+     * @param string $mode    Import mode.
+     * @return array{errors:string[],warnings:string[],items:array}
+     */
+    private function build_import_plan($package, $mode) {
+        $plan = [
+            'errors' => [],
+            'warnings' => [],
+            'items' => [],
+        ];
+
+        if (isset($package['schema_version'])) {
+            $major = strtok((string) $package['schema_version'], '.');
+
+            if (self::SCHEMA_MAJOR !== $major) {
+                $plan['errors'][] = sprintf(
+                    /* translators: %s: Package schema version. */
+                    __('This package uses format version %s, which this version of the plugin cannot read. Update the plugin on this site and try again.', 'secure-custom-module-builder'),
+                    (string) $package['schema_version']
+                );
+
+                return $plan;
+            }
+        }
+
+        $seen_keys = [];
+
+        foreach (array_values($package['modules']) as $index => $module) {
+            $position = $index + 1;
+
+            if (!is_array($module)) {
+                $plan['errors'][] = sprintf(
+                    /* translators: %d: Module position in the file. */
+                    __('Module #%d in the file is not valid module data.', 'secure-custom-module-builder'),
+                    $position
+                );
+                continue;
+            }
+
+            $title = isset($module['title']) && is_scalar($module['title']) ? sanitize_text_field((string) $module['title']) : '';
+            $module_key = $this->sanitize_module_key($module['module_key'] ?? $title);
+            $name = '' !== $title ? $title : sprintf(
+                /* translators: %d: Module position in the file. */
+                __('Module #%d', 'secure-custom-module-builder'),
+                $position
+            );
+
+            if ('' === $title) {
+                $plan['errors'][] = sprintf(
+                    /* translators: %s: Module name or position. */
+                    __('%s has no title.', 'secure-custom-module-builder'),
+                    $name
+                );
+                continue;
+            }
+
+            if ('' === $module_key) {
+                $plan['errors'][] = sprintf(
+                    /* translators: %s: Module title. */
+                    __('"%s" has no usable module key.', 'secure-custom-module-builder'),
+                    $name
+                );
+                continue;
+            }
+
+            if (isset($seen_keys[$module_key])) {
+                $plan['errors'][] = sprintf(
+                    /* translators: 1: Module key, 2: First module title, 3: Second module title. */
+                    __('The module key "%1$s" is used by both "%2$s" and "%3$s" in this file. Each module in a package needs its own key.', 'secure-custom-module-builder'),
+                    $module_key,
+                    $seen_keys[$module_key],
+                    $title
+                );
+                continue;
+            }
+
+            $seen_keys[$module_key] = $title;
+
+            $match = $this->resolve_import_match($module, $module_key, $mode);
+
+            if (!empty($match['ambiguous'])) {
+                $plan['warnings'][] = sprintf(
+                    /* translators: %s: Module title. */
+                    __('Several modules here are named "%s", so it is unclear which one to replace. A new module will be created instead.', 'secure-custom-module-builder'),
+                    $title
+                );
+            }
+
+            $existing_id = $match['id'];
+            $action = $existing_id ? ('create_new' === $mode ? 'duplicate' : 'update') : 'create';
+
+            if ('create' === $action && $this->find_module_by_title($title)) {
+                $plan['warnings'][] = sprintf(
+                    /* translators: %s: Module title. */
+                    __('A module named "%s" already exists with a different key. It will not be overwritten.', 'secure-custom-module-builder'),
+                    $title
+                );
+            }
+
+            if ('update' === $action && 'title' === $match['matched_by']) {
+                $plan['warnings'][] = sprintf(
+                    /* translators: 1: Module title, 2: Module key. */
+                    __('A module named "%1$s" has a different key. Replace mode will overwrite it and set its key to "%2$s".', 'secure-custom-module-builder'),
+                    $title,
+                    $module_key
+                );
+            }
+
+            $image = $this->resolve_preview_image($module['config'] ?? []);
+
+            if ($image['missing']) {
+                $plan['warnings'][] = sprintf(
+                    /* translators: %s: Module title. */
+                    __('The preview thumbnail of "%s" is not in this site\'s Media Library, so it will be left empty.', 'secure-custom-module-builder'),
+                    $title
+                );
+            }
+
+            $js = isset($module['template']['module_js']) && is_string($module['template']['module_js']) ? $module['template']['module_js'] : '';
+
+            $plan['items'][] = [
+                'module' => $module,
+                'title' => $title,
+                'module_key' => $module_key,
+                'action' => $action,
+                'target_id' => 'update' === $action ? $existing_id : 0,
+                'preview_image' => $image['value'],
+                'js' => $js,
+            ];
+        }
+
+        return $plan;
+    }
+
+    /**
+     * Analyze import impact for the preview.
      *
      * @param array  $package Import package.
      * @param string $mode Import mode.
      * @return array
      */
     private function analyze_import_package($package, $mode) {
+        $plan = $this->build_import_plan($package, $mode);
         $preview = [
             'mode' => $mode,
             'total' => count($package['modules']),
             'create' => 0,
             'update' => 0,
             'duplicate' => 0,
-            'warnings' => [],
+            'errors' => $plan['errors'],
+            'warnings' => $plan['warnings'],
+            'scripts' => [],
         ];
 
-        foreach ($package['modules'] as $module) {
-            $module_key = $this->sanitize_module_key($module['module_key'] ?? ($module['title'] ?? 'module'));
-            $match = $this->resolve_import_match($module, $module_key, $mode);
-            $existing_id = $match['id'];
+        foreach ($plan['items'] as $item) {
+            $preview[$item['action']]++;
 
-            if ($existing_id && 'create_new' === $mode) {
-                $preview['duplicate']++;
-            } elseif ($existing_id) {
-                $preview['update']++;
-            } else {
-                $preview['create']++;
-            }
-
-            if (!$existing_id && !empty($module['title']) && $this->find_module_by_title($module['title'])) {
-                $preview['warnings'][] = sprintf(
-                    /* translators: %s: Module title. */
-                    __('A module named "%s" already exists with a different key. It will not be overwritten.', 'secure-custom-module-builder'),
-                    $module['title']
-                );
-            }
-
-            if ($existing_id && 'title' === $match['matched_by']) {
-                $preview['warnings'][] = sprintf(
-                    /* translators: 1: Module title, 2: Module key. */
-                    __('A module named "%1$s" has a different key. Replace mode will overwrite it and set its key to "%2$s".', 'secure-custom-module-builder'),
-                    $module['title'],
-                    $module_key
-                );
+            if ('' !== trim($item['js'])) {
+                $preview['scripts'][] = [
+                    'title' => $item['title'],
+                    'js' => $item['js'],
+                ];
             }
         }
 
@@ -532,65 +720,192 @@ class SCMB_Import_Export {
     }
 
     /**
-     * Perform import.
+     * Perform an import.
      *
-     * @param array  $package Import package.
-     * @param string $mode Import mode.
+     * Nothing is written if the package has errors. If writing fails part
+     * way, every change made by this import is rolled back.
+     *
+     * @param array  $package    Import package.
+     * @param string $mode       Import mode.
+     * @param bool   $approve_js Whether imported JavaScript may run for all visitors.
      * @return array
      */
-    private function import_package($package, $mode) {
+    private function import_package($package, $mode, $approve_js = false) {
         $result = [
             'created' => 0,
             'updated' => 0,
             'skipped' => 0,
+            'failed' => false,
             'errors' => [],
         ];
 
-        foreach ($package['modules'] as $module) {
-            $module_key = $this->sanitize_module_key($module['module_key'] ?? ($module['title'] ?? 'module'));
+        $plan = $this->build_import_plan($package, $mode);
 
-            if (empty($module_key) || empty($module['title'])) {
-                $result['skipped']++;
-                $result['errors'][] = __('A module was skipped because it is missing a title or module key.', 'secure-custom-module-builder');
-                continue;
-            }
+        if (!empty($plan['errors'])) {
+            $result['failed'] = true;
+            $result['skipped'] = count($package['modules']);
+            $result['errors'] = $plan['errors'];
 
-            $match = $this->resolve_import_match($module, $module_key, $mode);
-            $existing_id = $match['id'];
-            $target_id = 0;
+            return $result;
+        }
 
-            if ($existing_id && 'create_new' !== $mode) {
-                $target_id = $existing_id;
-                wp_update_post([
-                    'ID' => $target_id,
-                    'post_title' => sanitize_text_field($module['title']),
-                    'post_status' => $this->sanitize_post_status($module['post_status'] ?? 'publish'),
-                ]);
+        $created_ids = [];
+        $backups = [];
+
+        foreach ($plan['items'] as $item) {
+            $module = $item['module'];
+            $module_key = $item['module_key'];
+            $post_data = [
+                'post_title' => $item['title'],
+                'post_status' => $this->sanitize_post_status($module['post_status'] ?? 'publish'),
+            ];
+
+            if ('update' === $item['action']) {
+                $target_id = $item['target_id'];
+                $backups[$target_id] = $this->snapshot_module($target_id);
+                $updated = wp_update_post(array_merge(['ID' => $target_id], $post_data), true);
+
+                if (is_wp_error($updated)) {
+                    return $this->rollback_import($created_ids, $backups, $result, $item['title'], $updated->get_error_message());
+                }
+
                 $result['updated']++;
             } else {
-                if ($existing_id) {
+                if ('duplicate' === $item['action'] || $this->find_module_by_key($module_key)) {
                     $module_key = $this->make_unique_module_key($module_key);
                 }
 
-                $target_id = wp_insert_post([
-                    'post_type' => 'scmb_module',
-                    'post_title' => sanitize_text_field($module['title']),
-                    'post_status' => $this->sanitize_post_status($module['post_status'] ?? 'publish'),
-                ], true);
+                $target_id = wp_insert_post(array_merge(['post_type' => 'scmb_module'], $post_data), true);
 
-                if (is_wp_error($target_id)) {
-                    $result['skipped']++;
-                    $result['errors'][] = $target_id->get_error_message();
-                    continue;
+                if (is_wp_error($target_id) || !$target_id) {
+                    $message = is_wp_error($target_id) ? $target_id->get_error_message() : __('The module could not be created.', 'secure-custom-module-builder');
+                    return $this->rollback_import($created_ids, $backups, $result, $item['title'], $message);
                 }
 
+                $created_ids[] = (int) $target_id;
                 $result['created']++;
             }
 
-            $this->update_module_from_payload((int) $target_id, $module, $module_key);
+            $this->update_module_from_payload((int) $target_id, $module, $module_key, $item['preview_image']);
+
+            if ($approve_js) {
+                SCMB_Post_Type::get_instance()->refresh_js_approval((int) $target_id);
+            }
         }
 
         return $result;
+    }
+
+    /**
+     * Undo everything an import wrote so far and report the failure.
+     *
+     * @param int[]  $created_ids Posts created by this import.
+     * @param array  $backups     Snapshots of updated modules, keyed by ID.
+     * @param array  $result      Result so far.
+     * @param string $title       Module being written when it failed.
+     * @param string $message     Error message.
+     * @return array
+     */
+    private function rollback_import($created_ids, $backups, $result, $title, $message) {
+        foreach ($created_ids as $post_id) {
+            wp_delete_post($post_id, true);
+        }
+
+        foreach ($backups as $post_id => $backup) {
+            $this->restore_module($post_id, $backup);
+        }
+
+        return [
+            'created' => 0,
+            'updated' => 0,
+            'skipped' => 0,
+            'failed' => true,
+            'errors' => [
+                sprintf(
+                    /* translators: 1: Module title, 2: Error message. */
+                    __('Importing "%1$s" failed: %2$s', 'secure-custom-module-builder'),
+                    $title,
+                    $message
+                ),
+                __('All changes from this import were undone, so no modules were changed.', 'secure-custom-module-builder'),
+            ],
+        ];
+    }
+
+    /**
+     * Capture a module's post fields and raw meta so it can be restored.
+     *
+     * @param int $post_id Module post ID.
+     * @return array
+     */
+    private function snapshot_module($post_id) {
+        $post = get_post($post_id);
+
+        return [
+            'post_title' => $post ? $post->post_title : '',
+            'post_status' => $post ? $post->post_status : 'draft',
+            'meta' => get_post_meta($post_id),
+        ];
+    }
+
+    /**
+     * Restore a module from snapshot_module() data.
+     *
+     * @param int   $post_id Module post ID.
+     * @param array $backup  Snapshot.
+     * @return void
+     */
+    private function restore_module($post_id, $backup) {
+        wp_update_post([
+            'ID' => $post_id,
+            'post_title' => wp_slash($backup['post_title']),
+            'post_status' => $backup['post_status'],
+        ]);
+
+        foreach (array_keys(get_post_meta($post_id)) as $meta_key) {
+            delete_post_meta($post_id, $meta_key);
+        }
+
+        foreach ($backup['meta'] as $meta_key => $values) {
+            foreach ($values as $value) {
+                add_post_meta($post_id, $meta_key, wp_slash(maybe_unserialize($value)));
+            }
+        }
+    }
+
+    /**
+     * Decide which preview thumbnail value to store for an imported module.
+     *
+     * Attachment IDs differ between sites, so the exported image URL is used
+     * to confirm the ID (or find the image here). An image that cannot be
+     * found is left empty. An empty value keeps its original form ("" or "0").
+     *
+     * @param mixed $config Imported config.
+     * @return array{value:string,missing:bool}
+     */
+    private function resolve_preview_image($config) {
+        $config = is_array($config) ? $config : [];
+        $raw = $config['module_preview_image'] ?? '';
+        $url = isset($config['module_preview_image_url']) && is_string($config['module_preview_image_url'])
+            ? esc_url_raw($config['module_preview_image_url'])
+            : '';
+        $id = $this->sanitize_attachment_id($raw);
+
+        if (!$id && '' === $url) {
+            return ['value' => '0' === (string) $raw ? '0' : '', 'missing' => false];
+        }
+
+        if ($id && wp_attachment_is_image($id) && ('' === $url || wp_get_attachment_url($id) === $url)) {
+            return ['value' => (string) $id, 'missing' => false];
+        }
+
+        $found = '' !== $url ? attachment_url_to_postid($url) : 0;
+
+        if ($found && wp_attachment_is_image($found)) {
+            return ['value' => (string) $found, 'missing' => false];
+        }
+
+        return ['value' => '', 'missing' => true];
     }
 
     /**
@@ -601,17 +916,19 @@ class SCMB_Import_Export {
      * @param string $module_key Stable module key.
      * @return void
      */
-    private function update_module_from_payload($post_id, $module, $module_key) {
+    private function update_module_from_payload($post_id, $module, $module_key, $preview_image = '') {
         $config = isset($module['config']) && is_array($module['config']) ? $module['config'] : [];
         $template = isset($module['template']) && is_array($module['template']) ? $module['template'] : [];
+        $builder = SCMB_Builder::get_instance();
 
         $values = [
             'module_key' => $module_key,
             'module_label' => sanitize_text_field($config['module_label'] ?? ($module['title'] ?? '')),
-            'module_category' => sanitize_key($config['module_category'] ?? 'custom'),
-            'module_icon' => sanitize_text_field($config['module_icon'] ?? 'admin-post'),
+            // Same rules as the module builder: known category, dashicon-safe icon.
+            'module_category' => $builder->sanitize_config_value((string) ($config['module_category'] ?? 'custom'), 'module_category'),
+            'module_icon' => $builder->sanitize_config_value((string) ($config['module_icon'] ?? 'admin-post'), 'module_icon') ?: 'admin-post',
             'module_description' => sanitize_textarea_field($config['module_description'] ?? ''),
-            'module_preview_image' => $this->sanitize_attachment_id($config['module_preview_image'] ?? 0),
+            'module_preview_image' => $preview_image,
             'module_status' => !empty($config['module_status']) ? 1 : 0,
             'module_single_instance' => !empty($config['module_single_instance']) ? 1 : 0,
             'module_compact_code' => !empty($config['module_compact_code']) ? 1 : 0,
@@ -647,15 +964,18 @@ class SCMB_Import_Export {
 
             $field_type = sanitize_key($field['field_type'] ?? 'text');
             $sanitized[] = [
-                'field_name' => $this->normalize_field_name($field['field_name'] ?? ''),
-                'field_label' => sanitize_text_field($field['field_label'] ?? ''),
+                'field_name' => $this->sanitize_imported_field_name($field['field_name'] ?? ''),
+                // Labels and defaults may hold safe HTML (classic screen, WYSIWYG
+                // defaults from the builder). wp_kses_post() keeps that, and unlike
+                // sanitize_text_field() it doesn't drop "%xx" sequences such as %20.
+                'field_label' => $this->sanitize_rich_text($field['field_label'] ?? ''),
                 'field_type' => in_array($field_type, $allowed_types, true) ? $field_type : 'text',
-                'field_default' => sanitize_text_field($field['field_default'] ?? ''),
-                'field_choices' => sanitize_textarea_field($field['field_choices'] ?? ''),
+                'field_default' => $this->sanitize_rich_text($field['field_default'] ?? ''),
+                'field_choices' => $this->sanitize_plain_multiline($field['field_choices'] ?? ''),
                 'field_allow_null' => !empty($field['field_allow_null']) ? 1 : 0,
                 'field_required' => !empty($field['field_required']) ? 1 : 0,
-                'field_sub_fields' => $this->normalize_sub_field_lines(sanitize_textarea_field($field['field_sub_fields'] ?? '')),
-                'field_repeater_max' => isset($field['field_repeater_max']) ? absint($field['field_repeater_max']) : '',
+                'field_sub_fields' => $this->normalize_sub_field_lines($this->sanitize_plain_multiline($field['field_sub_fields'] ?? '')),
+                'field_repeater_max' => $this->sanitize_repeater_max($field['field_repeater_max'] ?? ''),
             ];
         }
 
@@ -664,30 +984,117 @@ class SCMB_Import_Export {
         }));
     }
 
-    private function normalize_sub_field_lines($value) {
-        $lines = preg_split('/\r\n|\r|\n/', (string) $value);
+    /**
+     * Cast an imported value to a string (non-scalars become empty).
+     *
+     * @param mixed $value Value.
+     * @return string
+     */
+    private function scalar_string($value) {
+        return is_scalar($value) ? (string) $value : '';
+    }
 
-        if (false === $lines) {
+    /**
+     * Sanitize text that may contain safe HTML (labels, defaults).
+     *
+     * Text without tags is kept as is: wp_kses_post() would also rewrite a
+     * plain "&" as "&amp;", changing an unchanged value.
+     *
+     * @param mixed $value Raw value.
+     * @return string
+     */
+    private function sanitize_rich_text($value) {
+        $value = wp_check_invalid_utf8($this->scalar_string($value));
+
+        return false === strpos($value, '<') ? $value : wp_kses_post($value);
+    }
+
+    /**
+     * Sanitize plain multi-line text (choices, sub-field lines) without
+     * reformatting it.
+     *
+     * Removes tags and invalid UTF-8 but, unlike sanitize_textarea_field(),
+     * keeps leading/trailing line breaks, spacing, and "%xx" sequences, so an
+     * unchanged value comes back byte-for-byte.
+     *
+     * @param mixed $value Raw value.
+     * @return string
+     */
+    private function sanitize_plain_multiline($value) {
+        $value = wp_check_invalid_utf8($this->scalar_string($value));
+
+        if (false === strpos($value, '<')) {
+            return $value;
+        }
+
+        $value = preg_replace('@<(script|style)[^>]*?>.*?</\\1>@si', '', $value);
+
+        return strip_tags((string) $value);
+    }
+
+    /**
+     * Sanitize an imported repeater max: empty stays empty, numbers stay numbers.
+     *
+     * @param mixed $value Raw value.
+     * @return string
+     */
+    private function sanitize_repeater_max($value) {
+        $value = trim($this->scalar_string($value));
+
+        return '' === $value ? '' : (string) absint($value);
+    }
+
+    /**
+     * Clean sub-field lines without changing what is already valid.
+     *
+     * Line endings are kept as they are, and so are names that are already
+     * safe (see sanitize_imported_field_name()), so an export/import round
+     * trip stores the same text.
+     *
+     * @param string $value Raw sub-field text.
+     * @return string
+     */
+    private function normalize_sub_field_lines($value) {
+        $pieces = preg_split('/(\r\n|\r|\n)/', (string) $value, -1, PREG_SPLIT_DELIM_CAPTURE);
+
+        if (false === $pieces) {
             return '';
         }
 
-        $normalized_lines = [];
-
-        foreach ($lines as $line) {
-            $parts = explode('|', $line);
-
-            if (!empty($parts[0])) {
-                preg_match('/^(\s*)(.*)$/', $parts[0], $matches);
-
-                $indent = $matches[1] ?? '';
-                $name = $matches[2] ?? $parts[0];
-                $parts[0] = $indent . $this->normalize_field_name($name);
+        foreach ($pieces as $index => $piece) {
+            // Odd indexes are the captured line endings.
+            if ($index % 2) {
+                continue;
             }
 
-            $normalized_lines[] = implode('|', $parts);
+            $parts = explode('|', $piece);
+
+            if ('' !== trim($parts[0])) {
+                preg_match('/^(\s*)(.*?)(\s*)$/s', $parts[0], $matches);
+                $parts[0] = ($matches[1] ?? '') . $this->sanitize_imported_field_name($matches[2] ?? $parts[0]) . ($matches[3] ?? '');
+            }
+
+            $pieces[$index] = implode('|', $parts);
         }
 
-        return implode("\n", $normalized_lines);
+        return implode('', $pieces);
+    }
+
+    /**
+     * Sanitize an imported field name, keeping names that are already safe.
+     *
+     * Names made of letters, numbers, underscores, and hyphens are kept
+     * exactly, because rendering still falls back to the stored name for
+     * content saved under older (for example hyphenated) names. Anything
+     * else is normalized to lowercase snake_case.
+     *
+     * @param string $value Raw name.
+     * @return string
+     */
+    private function sanitize_imported_field_name($value) {
+        $value = trim((string) $value);
+
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_-]*$/', $value) ? $value : $this->normalize_field_name($value);
     }
 
     private function normalize_field_name($value) {
@@ -701,6 +1108,36 @@ class SCMB_Import_Export {
         }
 
         return $value;
+    }
+
+    /**
+     * Exported preview thumbnail ID: the attachment ID, or the stored empty value ("" or "0").
+     *
+     * @param int $module_id Module post ID.
+     * @return int|string
+     */
+    private function export_preview_image_id($module_id) {
+        $raw = get_post_meta($module_id, 'module_preview_image', true);
+        $id = $this->sanitize_attachment_id($raw);
+
+        if ($id) {
+            return $id;
+        }
+
+        return '0' === (string) $raw ? '0' : '';
+    }
+
+    /**
+     * Exported preview thumbnail URL, used to match the image on the target site.
+     *
+     * @param int $module_id Module post ID.
+     * @return string
+     */
+    private function export_preview_image_url($module_id) {
+        $id = $this->sanitize_attachment_id(get_post_meta($module_id, 'module_preview_image', true));
+        $url = $id ? wp_get_attachment_url($id) : '';
+
+        return $url ? (string) $url : '';
     }
 
     private function sanitize_attachment_id($value) {
@@ -771,6 +1208,17 @@ class SCMB_Import_Export {
                 ?></li>
             </ul>
 
+            <?php if (!empty($preview['errors'])) : ?>
+                <div class="notice notice-error inline">
+                    <p><strong><?php esc_html_e('This package cannot be imported. Nothing will be changed.', 'secure-custom-module-builder'); ?></strong></p>
+                    <ul>
+                        <?php foreach ($preview['errors'] as $error) : ?>
+                            <li><?php echo esc_html($error); ?></li>
+                        <?php endforeach; ?>
+                    </ul>
+                </div>
+            <?php endif; ?>
+
             <?php if (!empty($preview['warnings'])) : ?>
                 <h4><?php esc_html_e('Warnings', 'secure-custom-module-builder'); ?></h4>
                 <ul>
@@ -780,11 +1228,34 @@ class SCMB_Import_Export {
                 </ul>
             <?php endif; ?>
 
-            <form method="post">
-                <?php wp_nonce_field('scmb_confirm_import', 'scmb_confirm_nonce'); ?>
-                <input type="hidden" name="import_token" value="<?php echo esc_attr($preview['token']); ?>">
-                <?php submit_button(__('Import Modules', 'secure-custom-module-builder'), 'primary', 'scmb_confirm_import', false); ?>
-            </form>
+            <?php if (empty($preview['errors'])) : ?>
+                <form method="post">
+                    <?php wp_nonce_field('scmb_confirm_import', 'scmb_confirm_nonce'); ?>
+                    <input type="hidden" name="import_token" value="<?php echo esc_attr($preview['token']); ?>">
+
+                    <?php if (!empty($preview['scripts'])) : ?>
+                        <div class="scmb-import-scripts">
+                            <h4><?php esc_html_e('JavaScript in this package', 'secure-custom-module-builder'); ?></h4>
+                            <p><?php esc_html_e('These modules contain JavaScript that would run on your site. Only allow it if you trust where this file came from and have read the code.', 'secure-custom-module-builder'); ?></p>
+                            <?php foreach ($preview['scripts'] as $script) : ?>
+                                <details>
+                                    <summary><?php echo esc_html($script['title']); ?></summary>
+                                    <pre class="scmb-import-code"><?php echo esc_html($script['js']); ?></pre>
+                                </details>
+                            <?php endforeach; ?>
+                            <p>
+                                <label>
+                                    <input type="checkbox" name="scmb_approve_js" value="1">
+                                    <?php esc_html_e('Allow this JavaScript to run for all visitors', 'secure-custom-module-builder'); ?>
+                                </label>
+                            </p>
+                            <p class="description"><?php esc_html_e('If you leave this unchecked, the JavaScript is imported but runs for administrators only, until an administrator saves the module.', 'secure-custom-module-builder'); ?></p>
+                        </div>
+                    <?php endif; ?>
+
+                    <?php submit_button(__('Import Modules', 'secure-custom-module-builder'), 'primary', 'scmb_confirm_import', false); ?>
+                </form>
+            <?php endif; ?>
         </div>
         <?php
     }
@@ -803,6 +1274,15 @@ class SCMB_Import_Export {
             return;
         }
 
+        if (!empty($result['failed'])) {
+            echo '<div class="notice notice-error"><ul>';
+            foreach ($result['errors'] as $error) {
+                echo '<li>' . esc_html($error) . '</li>';
+            }
+            echo '</ul></div>';
+            return;
+        }
+
         echo '<div class="notice notice-info"><p>';
         printf(
             /* translators: 1: Created module count, 2: Updated module count, 3: Skipped module count. */
@@ -814,7 +1294,7 @@ class SCMB_Import_Export {
         echo '</p></div>';
 
         if (!empty($result['errors'])) {
-            echo '<div class="notice notice-warning"><ul>';
+            echo '<div class="notice ' . (!empty($result['failed']) ? 'notice-error' : 'notice-warning') . '"><ul>';
             foreach ($result['errors'] as $error) {
                 echo '<li>' . esc_html($error) . '</li>';
             }
@@ -908,24 +1388,45 @@ class SCMB_Import_Export {
             ];
         }
 
-        $title_match_id = $this->find_module_by_title($module['title']);
+        $title_matches = $this->find_modules_by_title($module['title']);
+
+        // Several local modules share the title: replacing one of them would be a guess.
+        if (count($title_matches) > 1) {
+            return [
+                'id' => 0,
+                'matched_by' => '',
+                'ambiguous' => true,
+            ];
+        }
 
         return [
-            'id' => $title_match_id,
-            'matched_by' => $title_match_id ? 'title' : '',
+            'id' => $title_matches ? $title_matches[0] : 0,
+            'matched_by' => $title_matches ? 'title' : '',
         ];
     }
 
     private function find_module_by_title($title) {
+        $matches = $this->find_modules_by_title($title);
+
+        return $matches ? $matches[0] : 0;
+    }
+
+    /**
+     * Find every module with an exact title.
+     *
+     * @param string $title Title.
+     * @return int[]
+     */
+    private function find_modules_by_title($title) {
         $posts = get_posts([
             'post_type' => 'scmb_module',
             'post_status' => 'any',
-            'posts_per_page' => 1,
+            'posts_per_page' => -1,
             'fields' => 'ids',
             'title' => sanitize_text_field($title),
         ]);
 
-        return !empty($posts) ? (int) $posts[0] : 0;
+        return array_map('intval', $posts);
     }
 
     private function get_module_value($post_id, $field_name) {
@@ -938,6 +1439,10 @@ class SCMB_Import_Export {
 
     private function update_module_value($post_id, $field_name, $value) {
         $field_key = $this->get_module_field_key($field_name);
+
+        // update_field()/update_post_meta() unslash their input, which would
+        // strip backslashes from module code (regexes, escapes) without this.
+        $value = wp_slash($value);
 
         if (function_exists('update_field')) {
             update_field($field_key ?: $field_name, $value, $post_id);

@@ -513,6 +513,12 @@ class SCMB_Blocks {
                 'default_value' => $field['field_default'] ?? '',
             ];
             
+            // Image fields store and return the attachment ID; templates get
+            // {{name__url}} / {{name__alt}} helpers (see add_image_context()).
+            if ($field['field_type'] === 'image') {
+                $acf_field['return_format'] = 'id';
+            }
+
             // Special settings for WYSIWYG
             if ($field['field_type'] === 'wysiwyg') {
                 $acf_field['tabs'] = 'all';
@@ -652,7 +658,8 @@ class SCMB_Blocks {
             if ( ! empty( $css ) ) {
                 $sanitized_css = $this->sanitize_css( $css );
                 echo '<style>';
-                echo wp_kses_post( $sanitized_css );
+                // sanitize_css() escapes every "<", so this cannot close the <style> element.
+                echo $sanitized_css; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
                 echo '</style>';
             }
         }
@@ -884,9 +891,141 @@ class SCMB_Blocks {
             if ( 'url' === $field['field_type'] ) {
                 $this->add_url_link_option_context( $context, $field_name );
             }
+
+            if ( 'image' === $field['field_type'] ) {
+                $this->add_image_context( $context, $field_name, $prepared_value );
+            }
         }
 
         return $context;
+    }
+
+    /**
+     * Render a module template with sample field values for the module builder preview.
+     *
+     * Uses the same sample values as the block inserter preview and the same
+     * per-field escaping, template engine, and wp_kses() gate as real blocks.
+     *
+     * @param string $html_template Module HTML template.
+     * @param array  $module_fields Module field definitions (module_fields rows).
+     * @return string Sanitized markup.
+     */
+    public function render_builder_preview( $html_template, $module_fields ) {
+        if ( ! is_string( $html_template ) || '' === trim( $html_template ) ) {
+            return '';
+        }
+
+        $context = $this->build_sample_template_context( is_array( $module_fields ) ? $module_fields : [] );
+        $output  = $this->render_template( $html_template, $context );
+
+        return wp_kses( $output, $this->get_allowed_template_html() );
+    }
+
+    /**
+     * Enqueue draft module CSS/JS for the module builder preview.
+     *
+     * @param string $css          Raw module CSS.
+     * @param string $js           Raw module JavaScript.
+     * @param bool   $compact_code Whether to minify the output.
+     * @return void
+     */
+    public function enqueue_builder_preview_assets( $css, $js, $compact_code ) {
+        // Unsaved draft code: it is only shown to the person editing it, and
+        // runs only if they could approve it by saving (administrators).
+        $this->enqueue_module_code( 'scmb-module-preview', (string) $css, (string) $js, (bool) $compact_code, current_user_can( 'manage_options' ) );
+    }
+
+    /**
+     * Build a template context from sample values instead of saved block data.
+     *
+     * @param array $module_fields Module field definitions.
+     * @return array
+     */
+    private function build_sample_template_context( $module_fields ) {
+        $context = [];
+
+        foreach ( $module_fields as $field ) {
+            if ( ! is_array( $field ) || empty( $field['field_name'] ) || empty( $field['field_type'] ) ) {
+                continue;
+            }
+
+            $field_name = $this->normalize_template_field_name( $field['field_name'] );
+
+            if ( empty( $field_name ) ) {
+                continue;
+            }
+
+            $choices    = 'select' === $field['field_type']
+                ? $this->parse_select_choices( $field['field_choices'] ?? '' )
+                : [];
+            $sub_fields = 'repeater' === $field['field_type']
+                ? $this->parse_repeater_sub_fields( $field['field_sub_fields'] ?? '', 'preview' )
+                : [];
+            $value      = $this->build_preview_field_value(
+                $field['field_type'],
+                $field['field_default'] ?? '',
+                $choices,
+                $sub_fields
+            );
+
+            $field['field_name']    = $field_name;
+            $prepared_value         = $this->prepare_field_value( $field, $value );
+            $context[ $field_name ] = $prepared_value;
+
+            if ( 'repeater' === $field['field_type'] ) {
+                $this->add_repeater_template_helpers( $context, $field_name, $prepared_value );
+            }
+
+            if ( 'url' === $field['field_type'] ) {
+                $context[ $field_name . '__target' ] = false;
+            }
+
+            if ( 'image' === $field['field_type'] ) {
+                $this->add_image_context( $context, $field_name, $prepared_value );
+            }
+        }
+
+        return $context;
+    }
+
+    /**
+     * Get a usable image attachment ID from any stored image field value.
+     *
+     * Values can be an ID, a numeric string, or (for blocks saved before image
+     * fields returned IDs) an attachment array. Returns 0 when there is no
+     * image or the attachment no longer exists.
+     *
+     * @param mixed $value Raw image field value.
+     * @return int
+     */
+    private function get_image_attachment_id( $value ) {
+        if ( is_array( $value ) ) {
+            $value = $value['ID'] ?? $value['id'] ?? 0;
+        }
+
+        $id = is_numeric( $value ) ? absint( $value ) : 0;
+
+        return $id && wp_get_attachment_image_url( $id, 'full' ) ? $id : 0;
+    }
+
+    /**
+     * Add the {{field__url}} and {{field__alt}} values for an image field.
+     *
+     * {{field}} itself stays the attachment ID, so {{#if field}} keeps working.
+     * All three are empty when there is no image.
+     *
+     * @param array  $context    Rendering context (or repeater row), by reference.
+     * @param string $field_name Normalized image field name.
+     * @param mixed  $id         Prepared attachment ID ('' when empty).
+     * @return void
+     */
+    private function add_image_context( &$context, $field_name, $id ) {
+        $id  = absint( $id );
+        $url = $id ? wp_get_attachment_image_url( $id, 'full' ) : '';
+        $alt = $id ? get_post_meta( $id, '_wp_attachment_image_alt', true ) : '';
+
+        $context[ $field_name . '__url' ] = $url ? esc_url( $url ) : '';
+        $context[ $field_name . '__alt' ] = esc_attr( wp_strip_all_tags( (string) $alt ) );
     }
 
     /**
@@ -1133,6 +1272,10 @@ class SCMB_Blocks {
             'required' => $this->has_repeater_sub_field_option( $option_parts, 'required' ) ? 1 : 0,
         ];
 
+        if ( 'image' === $sub_field_type ) {
+            $sub_field['return_format'] = 'id';
+        }
+
         if ( 'wysiwyg' === $sub_field_type ) {
             $sub_field['tabs']         = 'all';
             $sub_field['toolbar']      = 'full';
@@ -1328,7 +1471,7 @@ class SCMB_Blocks {
                 return esc_url( $value );
 
             case 'image':
-                return ! empty( $value ) ? (int) $value : '';
+                return $this->get_image_attachment_id( $value ) ?: '';
 
             case 'true_false':
                 return ! empty( $value );
@@ -1397,6 +1540,10 @@ class SCMB_Blocks {
                     ];
 
                 $prepared_row[ $sub_field_name ] = $this->prepare_sub_field_value( $sub_field, $sub_field_value );
+
+                if ( 'image' === $sub_field['type'] ) {
+                    $this->add_image_context( $prepared_row, $sub_field_name, $prepared_row[ $sub_field_name ] );
+                }
             }
 
             $prepared_rows[] = $prepared_row;
@@ -1464,7 +1611,7 @@ class SCMB_Blocks {
                 return esc_url( $value );
 
             case 'image':
-                return ! empty( $value ) ? (int) $value : '';
+                return $this->get_image_attachment_id( $value ) ?: '';
 
             case 'true_false':
                 return ! empty( $value );
@@ -1520,6 +1667,10 @@ class SCMB_Blocks {
                     ];
 
                 $prepared_row[ $sub_field_name ] = $this->prepare_sub_field_value( $sub_field, $sub_field_value );
+
+                if ( 'image' === $sub_field['type'] ) {
+                    $this->add_image_context( $prepared_row, $sub_field_name, $prepared_row[ $sub_field_name ] );
+                }
             }
 
             $prepared_rows[] = $prepared_row;
@@ -2020,16 +2171,33 @@ class SCMB_Blocks {
         
         // Mark this module as enqueued
         self::$enqueued_modules[] = $module_id;
-        
+
         $css = get_field('module_css', $module_id);
         $js = get_field('module_js', $module_id);
         $compact_code = get_field('module_compact_code', $module_id);
-        
+
+        $js_approved = SCMB_Post_Type::get_instance()->is_js_approved($module_id, (string) $js);
+
+        $this->enqueue_module_code('scmb-module-' . $module_id, $css, $js, $compact_code, $js_approved);
+    }
+
+    /**
+     * Sanitize and enqueue a module's inline CSS and JS.
+     *
+     * Shared by real block rendering and the module builder preview so both
+     * go through the same sanitizing, compacting, and IIFE wrapping.
+     *
+     * @param string $handle       Base style/script handle.
+     * @param string $css          Raw module CSS.
+     * @param string $js           Raw module JavaScript.
+     * @param bool   $compact_code Whether to minify the output.
+     * @param bool   $js_approved  Whether an administrator saved this exact JS.
+     * @return void
+     */
+    private function enqueue_module_code($handle, $css, $js, $compact_code, $js_approved) {
         // Inline CSS
         if (!empty($css)) {
-            // Generate unique handle for this module
-            $handle = 'scmb-module-' . $module_id;
-            
+
             // Register a dummy style to attach inline CSS
             wp_register_style($handle, false, [], SCMB_VERSION);
             wp_enqueue_style($handle);
@@ -2048,7 +2216,7 @@ class SCMB_Blocks {
         // Inline JS
         if (!empty($js)) {
             // Sanitize and validate JavaScript
-            $sanitized_js = $this->sanitize_javascript($js);
+            $sanitized_js = $this->sanitize_javascript($js, $js_approved);
             
             if (empty($sanitized_js)) {
                 return;
@@ -2077,7 +2245,7 @@ class SCMB_Blocks {
                 $cleaned_js
             );
             
-            $script_handle = 'scmb-module-' . $module_id . '-script';
+            $script_handle = $handle . '-script';
 
             wp_register_script($script_handle, false, [], SCMB_VERSION, true);
             wp_enqueue_script($script_handle);
@@ -2102,21 +2270,30 @@ class SCMB_Blocks {
         ];
         
         foreach ($dangerous_patterns as $pattern) {
-            $css = preg_replace($pattern, '', $css);
+            $css = preg_replace($pattern, '', (string) $css);
         }
-        
-        return wp_kses_post($css);
+
+        // The CSS is printed inside a <style> element. A "<" is the only way
+        // to close that element (e.g. "</style><script>"), and it is never
+        // valid CSS outside a string, so replace it with the CSS escape \3C
+        // (which still means "<" inside strings and content values). This
+        // replaces wp_kses_post(), an HTML filter that broke valid CSS such
+        // as child selectors ("a > b" became "a &gt; b").
+        return str_replace('<', '\\3C ', $css);
     }
-    
+
     /**
      * Sanitize and validate JavaScript to prevent injection attacks
-     * 
-     * @param string $js Raw JavaScript from module
+     *
+     * @param string $js          Raw JavaScript from module
+     * @param bool   $js_approved Whether an administrator saved this exact code.
      * @return string Sanitized JavaScript
      */
-    private function sanitize_javascript($js) {
-        // Check if user has capability to execute code
-        if (!current_user_can('manage_options')) {
+    private function sanitize_javascript($js, $js_approved) {
+        // Only code saved by an administrator runs for every visitor. Code
+        // that is not approved (saved before approvals existed, or changed by
+        // a non-administrator) keeps the old behavior: administrators only.
+        if (!$js_approved && !current_user_can('manage_options')) {
             return '';
         }
         

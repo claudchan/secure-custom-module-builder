@@ -1,0 +1,21 @@
+{
+  "name": "secure-custom-module-builder",
+  "private": true,
+  "description": "Build tooling for the SCMB module builder admin app. The compiled output in build/ is committed so the plugin installs without npm.",
+  "license": "GPL-2.0-or-later",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "scripts": {
+    "build": "wp-scripts build src/builder/index.js --output-path=build/builder",
+    "start": "wp-scripts start src/builder/index.js --output-path=build/builder"
+  },
+  "devDependencies": {
+    "@wordpress/scripts": "^38.0.1"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2"
+  }
+}

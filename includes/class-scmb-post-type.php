@@ -22,6 +22,124 @@ class SCMB_Post_Type {
         add_action('init', [$this, 'register_post_type']);
         add_action('acf/init', [$this, 'register_acf_fields']);
         add_action('acf/save_post', [$this, 'ensure_module_key'], 20);
+        add_action('acf/save_post', [$this, 'refresh_js_approval'], 20);
+        add_action('untrashed_post', [$this, 'resolve_key_after_restore']);
+        add_action('admin_notices', [$this, 'render_restore_notice']);
+    }
+
+    /**
+     * Give a restored module a new key if another module took its key while
+     * it was in the trash, so two modules never register the same block.
+     *
+     * @param int $post_id Restored post ID.
+     * @return void
+     */
+    public function resolve_key_after_restore($post_id) {
+        if ('scmb_module' !== get_post_type($post_id)) {
+            return;
+        }
+
+        $key = $this->sanitize_module_key(get_post_meta($post_id, 'module_key', true));
+
+        if ('' === $key || !$this->module_key_exists($key, $post_id)) {
+            return;
+        }
+
+        $new_key = $this->generate_unique_module_key($key, $post_id);
+
+        if (function_exists('update_field')) {
+            update_field('module_key', $new_key, $post_id);
+        } else {
+            update_post_meta($post_id, 'module_key', $new_key);
+        }
+
+        set_transient('scmb_restore_notice_' . get_current_user_id(), [
+            'title' => get_the_title($post_id),
+            'old' => $key,
+            'new' => $new_key,
+        ], 5 * MINUTE_IN_SECONDS);
+    }
+
+    /**
+     * Explain a key change made while restoring a module from the trash.
+     *
+     * @return void
+     */
+    public function render_restore_notice() {
+        $transient = 'scmb_restore_notice_' . get_current_user_id();
+        $notice = get_transient($transient);
+
+        if (empty($notice) || !is_array($notice)) {
+            return;
+        }
+
+        delete_transient($transient);
+
+        printf(
+            '<div class="notice notice-warning is-dismissible"><p>%s</p></div>',
+            esc_html(sprintf(
+                /* translators: 1: Module title, 2: Old module key, 3: New module key. */
+                __('The restored module "%1$s" used the key "%2$s", which another module now uses. Its key was changed to "%3$s", so blocks placed on pages with the old key show the other module.', 'secure-custom-module-builder'),
+                $notice['title'],
+                $notice['old'],
+                $notice['new']
+            ))
+        );
+    }
+
+    /**
+     * Meta key holding the fingerprint of the module JS an administrator saved.
+     */
+    const JS_APPROVAL_META = '_scmb_js_approved_hash';
+
+    /**
+     * Record that an administrator saved the module's current JavaScript.
+     *
+     * Module JS runs for every visitor only when its fingerprint matches the
+     * one stored here, so code changed later by a non-administrator stays
+     * administrator-only until an administrator saves the module again.
+     * Called on classic saves (acf/save_post), builder saves, and imports.
+     *
+     * @param int|string $post_id Module post ID.
+     * @return void
+     */
+    public function refresh_js_approval($post_id) {
+        if (!is_numeric($post_id) || 'scmb_module' !== get_post_type((int) $post_id) || !current_user_can('manage_options')) {
+            return;
+        }
+
+        $post_id = (int) $post_id;
+        $js = (string) get_post_meta($post_id, 'module_js', true);
+
+        if ('' === trim($js)) {
+            delete_post_meta($post_id, self::JS_APPROVAL_META);
+            return;
+        }
+
+        update_post_meta($post_id, self::JS_APPROVAL_META, $this->hash_js($js));
+    }
+
+    /**
+     * Whether a module's JavaScript was saved by an administrator.
+     *
+     * @param int    $post_id Module post ID.
+     * @param string $js      The module JavaScript about to be output.
+     * @return bool
+     */
+    public function is_js_approved($post_id, $js) {
+        $approved = (string) get_post_meta((int) $post_id, self::JS_APPROVAL_META, true);
+
+        return '' !== $approved && hash_equals($approved, $this->hash_js($js));
+    }
+
+    /**
+     * Fingerprint module JavaScript.
+     *
+     * @param string $js JavaScript.
+     * @return string
+     */
+    private function hash_js($js) {
+        return hash('sha256', (string) $js);
     }
     
     /**
@@ -186,7 +304,7 @@ class SCMB_Post_Type {
                     'name' => 'module_html',
                     'type' => 'textarea',
                     'instructions' => __(
-                        '<span class="scmb-help-text">Use <code>{{field_name}}</code> for field values. Example: <code>&lt;h2&gt;{{title}}&lt;/h2&gt;</code><br>Use <code>{{#field_name}}...{{/field_name}}</code> for repeaters. Inside repeaters you can use <code>{{#if __first}}active{{/if}}</code>, <code>{{__index}}</code>, <code>{{__position}}</code>, and <code>{{#if __last}}...{{/if}}</code>. Repeaters also expose <code>{{repeater_name__count}}</code> and <code>{{#if repeater_name__count &gt; 1}}</code>.<br>Use <code>{{#if field_name}}...{{else}}...{{/if}}</code> for conditional output.<br>Simple expressions are supported: <code>{{#if title && content}}</code>, <code>{{#if title || content}}</code>, <code>{{#if !title}}</code>.<br>Every URL field automatically gets an "Open in New Tab" checkbox, exposed as <code>{{field_name__target}}</code>, e.g. <code>&lt;a href="{{link}}"{{#if link__target}} target="_blank" rel="noopener noreferrer nofollow"{{/if}}&gt;{{link}}&lt;/a&gt;</code>.<br>Forms are supported with standard form tags including <code>&lt;form&gt;</code>, <code>&lt;input&gt;</code>, <code>&lt;label&gt;</code>, <code>&lt;select&gt;</code>, <code>&lt;textarea&gt;</code>, <code>&lt;button&gt;</code>, <code>&lt;fieldset&gt;</code>, <code>&lt;legend&gt;</code>, <code>&lt;datalist&gt;</code>, <code>&lt;output&gt;</code>, <code>&lt;option&gt;</code>, and <code>&lt;optgroup&gt;</code>.</span><div class="scmb-snippet-panel" aria-live="polite"><div class="scmb-snippet-panel__header"><strong>Field Snippets</strong><span>Copy or insert snippets from your Module Fields.</span></div><div class="scmb-snippet-list"><p class="scmb-snippet-empty">Add fields in Module Fields to generate snippets.</p></div></div>',
+                        '<span class="scmb-help-text">Use <code>{{field_name}}</code> for field values. Example: <code>&lt;h2&gt;{{title}}&lt;/h2&gt;</code><br>Use <code>{{#field_name}}...{{/field_name}}</code> for repeaters. Inside repeaters you can use <code>{{#if __first}}active{{/if}}</code>, <code>{{__index}}</code>, <code>{{__position}}</code>, and <code>{{#if __last}}...{{/if}}</code>. Repeaters also expose <code>{{repeater_name__count}}</code> and <code>{{#if repeater_name__count &gt; 1}}</code>.<br>Use <code>{{#if field_name}}...{{else}}...{{/if}}</code> for conditional output.<br>Simple expressions are supported: <code>{{#if title && content}}</code>, <code>{{#if title || content}}</code>, <code>{{#if !title}}</code>.<br>Every URL field automatically gets an "Open in New Tab" checkbox, exposed as <code>{{field_name__target}}</code>, e.g. <code>&lt;a href="{{link}}"{{#if link__target}} target="_blank" rel="noopener noreferrer nofollow"{{/if}}&gt;{{link}}&lt;/a&gt;</code>.<br>Image fields expose <code>{{field_name__url}}</code> and <code>{{field_name__alt}}</code> (<code>{{field_name}}</code> is the attachment ID), e.g. <code>{{#if photo}}&lt;img src="{{photo__url}}" alt="{{photo__alt}}"&gt;{{/if}}</code>.<br>Forms are supported with standard form tags including <code>&lt;form&gt;</code>, <code>&lt;input&gt;</code>, <code>&lt;label&gt;</code>, <code>&lt;select&gt;</code>, <code>&lt;textarea&gt;</code>, <code>&lt;button&gt;</code>, <code>&lt;fieldset&gt;</code>, <code>&lt;legend&gt;</code>, <code>&lt;datalist&gt;</code>, <code>&lt;output&gt;</code>, <code>&lt;option&gt;</code>, and <code>&lt;optgroup&gt;</code>.</span><div class="scmb-snippet-panel" aria-live="polite"><div class="scmb-snippet-panel__header"><strong>Field Snippets</strong><span>Copy or insert snippets from your Module Fields.</span></div><div class="scmb-snippet-list"><p class="scmb-snippet-empty">Add fields in Module Fields to generate snippets.</p></div></div>',
                         'secure-custom-module-builder'
                     ),
                     'rows' => 15,

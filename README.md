@@ -5,7 +5,7 @@ Tags: blocks, acf, gutenberg, module builder, custom blocks
 Requires at least: 6.0  
 Tested up to: 7.1.2  
 Requires PHP: 8.5  
-Stable tag: 1.0.31  
+Stable tag: 1.0.32  
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -36,13 +36,47 @@ This plugin provides a secure framework for developers to create custom modules 
 
 Once activated, navigate to **Module Builder** in the WordPress admin sidebar.
 
-* **Create a module:** Click **Add New Module**, configure the label, fields, HTML template, CSS, and JavaScript, then publish.
+* **Create a module:** Click **Add New Module** to open the Module Builder.
+  Add fields from the **Add field** palette (click or drag), drag to reorder them, and drag a field to the right under a repeater to nest it.
+  Write the HTML template, CSS, and JavaScript in the center editors, check the live preview, then publish.
+* **Classic editor:** The previous ACF-based edit screen is still available from the **Classic editor** link on the module list.
+  Building the Module Builder from source needs Node 22 (`npm install` then `npm run build`); the compiled files in `build/` are included in the plugin.
 * **Insert a module:** Open any post or page in the Gutenberg editor. Find your module in the block inserter under its configured category (default: Custom). Insert it like any other block and fill in the fields in the block sidebar.
 * **Manage settings:** Go to **Module Builder > Settings** to configure global editor CSS.
 * **Import / Export modules:** Go to **Module Builder > Import / Export** to transfer modules between sites as JSON packages.
 * **View sitewide usage:** Go to **Module Builder > Module Insights** to see where each module is used across the site.
 
 ## Changelog
+
+### 1.0.32
+* Added a new full-screen Module Builder that replaces the module edit screen.
+It has a searchable module list, collapsible HTML, CSS, and JavaScript editors, a live preview inside your theme (desktop, tablet, and mobile widths), and a Fields panel where you add fields by clicking or dragging, reorder them by dragging, and drag a field under a repeater to nest it.
+Select choices are edited as rows, snippets can be copied, inserted, or dragged into the template, and the Settings tab has an icon picker and a Media Library thumbnail picker.
+The previous edit screen is still available from the **Classic editor** link on the module list.
+The builder needs WordPress 6.6 or newer; on older sites the classic screen stays in use.
+* Existing modules are not changed by the new builder: values you don't edit are saved back exactly as they were stored.
+* Image fields can now be shown in templates: use `{{field__url}}` for the image URL and `{{field__alt}}` for its alt text, at any repeater depth.
+`{{field}}` is still the attachment ID, so `{{#if field}}` keeps working, and a missing image leaves all three empty.
+Previously an image field rendered `1` instead of the image.
+* Module JavaScript now runs for all visitors when an administrator saved it.
+Previously it ran only for logged-in administrators.
+JavaScript changed by a non-administrator stays administrator-only until an administrator saves the module.
+**After updating, an administrator needs to open and save each module that has JavaScript once.**
+* Fixed module CSS breaking child selectors: `a > b` was output as `a &gt; b`.
+`<` is now escaped as `\3C` so CSS still cannot close its `<style>` element.
+* Fixed the Global Editor CSS setting adding backslashes on every save, and the settings page now warns when HTML tags were removed from the CSS.
+* Import / Export:
+  * The import preview now matches the result exactly. A package with problems (duplicate module keys, a module with no title, or an unknown format version) is rejected with a list of what is wrong, and nothing is changed.
+  * If an import fails part way, every change it made is undone.
+  * The import preview lists any JavaScript in the package with its code. It only runs for visitors if you tick "Allow this JavaScript to run for all visitors".
+  * Imports no longer strip backslashes from module code, and no longer change field labels, defaults, choices, sub-field text, line endings, or empty values.
+  * Preview thumbnails are matched by image URL on the target site, and are left empty (with a warning) when the image is not in its Media Library.
+  * Replace mode no longer overwrites one of several modules with the same title. It creates a new module and warns instead.
+  * Icon and category are validated the same way as in the builder.
+  * Exporting with "Choose specific modules" and nothing selected now shows an error instead of downloading an empty file.
+* Module Insights now counts modules used inside synced patterns, templates, and template parts, and shows Inactive, Draft, Private, Pending, and Scheduled badges.
+* Restoring a module from the trash now gives it a new key (with a notice) if another module took its key in the meantime, so two modules never share a block.
+* The builder now tells you when a module key was changed to keep it unique.
 
 ### 1.0.31
 * Fixed the resizable Block Inspector leaving an empty white column (with the drag handle) on screen after the sidebar is toggled closed.

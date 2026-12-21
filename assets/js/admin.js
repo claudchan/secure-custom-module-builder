@@ -294,7 +294,7 @@
 
         function buildLeafSnippet(name, type) {
             if (type === 'image') {
-                return '<img src="{{' + name + '}}" alt="">';
+                return '{{#if ' + name + '}}<img src="{{' + name + '__url}}" alt="{{' + name + '__alt}}">{{/if}}';
             }
 
             if (type === 'url') {

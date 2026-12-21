@@ -34,9 +34,42 @@ class SCMB_Admin {
             return;
         }
 
+        // The React module builder loads its own assets (see SCMB_Builder).
+        if (SCMB_Builder::is_builder_hook($hook)) {
+            return;
+        }
+
         $admin_css_version = filemtime( SCMB_PLUGIN_DIR . 'assets/css/admin.css' );
         $admin_js_version  = filemtime( SCMB_PLUGIN_DIR . 'assets/js/admin.js' );
-        
+
+        $this->enqueue_codemirror_assets();
+
+        // Enqueue our custom admin CSS
+        wp_enqueue_style(
+            'scmb-admin',
+            SCMB_PLUGIN_URL . 'assets/css/admin.css',
+            ['scmb-codemirror'],
+            $admin_css_version
+        );
+
+        // Enqueue our custom admin JS
+        wp_enqueue_script(
+            'scmb-admin',
+            SCMB_PLUGIN_URL . 'assets/js/admin.js',
+            ['jquery', 'scmb-codemirror'],
+            $admin_js_version,
+            true
+        );
+    }
+
+    /**
+     * Enqueue the vendored CodeMirror library, modes, addons, and theme.
+     *
+     * Shared by the classic module edit screen and the React module builder.
+     *
+     * @return void
+     */
+    public function enqueue_codemirror_assets() {
         // Enqueue our local CodeMirror library
         wp_enqueue_style(
             'scmb-codemirror',
@@ -117,23 +150,6 @@ class SCMB_Admin {
             SCMB_VERSION,
             false
         );
-        
-        // Enqueue our custom admin CSS
-        wp_enqueue_style(
-            'scmb-admin',
-            SCMB_PLUGIN_URL . 'assets/css/admin.css',
-            ['scmb-codemirror'],
-            $admin_css_version
-        );
-        
-        // Enqueue our custom admin JS
-        wp_enqueue_script(
-            'scmb-admin',
-            SCMB_PLUGIN_URL . 'assets/js/admin.js',
-            ['jquery', 'scmb-codemirror'],
-            $admin_js_version,
-            true
-        );
     }
     
     /**
@@ -171,14 +187,24 @@ class SCMB_Admin {
      */
     public function render_settings_page() {
         if (!current_user_can('manage_options')) {
-            wp_die(__('You do not have sufficient permissions to access this page.', 'secure-custom-module-builder'));
+            wp_die(esc_html__('You do not have sufficient permissions to access this page.', 'secure-custom-module-builder'));
         }
 
         // Save settings if posted
         if (isset($_POST['scmb_save_settings']) && check_admin_referer('scmb_save_settings_nonce', 'scmb_settings_nonce')) {
-            $global_css = isset($_POST['scmb_global_editor_css']) ? wp_strip_all_tags($_POST['scmb_global_editor_css']) : '';
+            // Unslash first: $_POST is slashed, and storing it as-is added backslashes on every save.
+            $submitted_css = isset($_POST['scmb_global_editor_css']) && is_string($_POST['scmb_global_editor_css'])
+                ? wp_unslash($_POST['scmb_global_editor_css']) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Sanitized on the next line.
+                : '';
+            $global_css = wp_strip_all_tags($submitted_css);
+
             update_option('scmb_global_editor_css', $global_css);
             echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__('Settings saved.', 'secure-custom-module-builder') . '</p></div>';
+
+            // Tell the user when part of what they typed was not kept.
+            if ($global_css !== trim($submitted_css)) {
+                echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__('HTML tags were removed from the CSS. Only plain CSS is saved here.', 'secure-custom-module-builder') . '</p></div>';
+            }
         }
 
         $global_css = get_option('scmb_global_editor_css', '');

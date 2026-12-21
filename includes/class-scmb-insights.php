@@ -121,21 +121,79 @@ class SCMB_Insights {
      * @return int
      */
     private function count_block_instances(array $blocks, $target_block_name, $fallback_name = '') {
-        $count = 0;
+        $counts = $this->count_block_instances_with_patterns($blocks, $target_block_name, $fallback_name, [], []);
+
+        return $counts['direct'];
+    }
+
+    /**
+     * Count block instances, following synced pattern references (core/block).
+     *
+     * @param array  $blocks            Parsed blocks.
+     * @param string $target_block_name Primary block name.
+     * @param string $fallback_name     Fallback block name.
+     * @param array  $patterns          Synced pattern contents keyed by ID.
+     * @param int[]  $visited           Pattern IDs already followed (prevents loops).
+     * @return array{direct:int,via_pattern:int}
+     */
+    private function count_block_instances_with_patterns(array $blocks, $target_block_name, $fallback_name, array $patterns, array $visited) {
+        $counts = ['direct' => 0, 'via_pattern' => 0];
 
         foreach ($blocks as $block) {
-            if (!empty($block['blockName'])) {
-                if ($block['blockName'] === $target_block_name || (!empty($fallback_name) && $block['blockName'] === $fallback_name)) {
-                    $count++;
-                }
+            $name = isset($block['blockName']) ? $block['blockName'] : '';
+
+            if ($name && ($name === $target_block_name || (!empty($fallback_name) && $name === $fallback_name))) {
+                $counts['direct']++;
+            }
+
+            $ref = 'core/block' === $name && isset($block['attrs']['ref']) ? (int) $block['attrs']['ref'] : 0;
+
+            if ($ref && isset($patterns[$ref]) && !in_array($ref, $visited, true)) {
+                $inner = $this->count_block_instances_with_patterns(
+                    $this->get_parsed_pattern($ref, $patterns),
+                    $target_block_name,
+                    $fallback_name,
+                    $patterns,
+                    array_merge($visited, [$ref])
+                );
+                $counts['via_pattern'] += $inner['direct'] + $inner['via_pattern'];
             }
 
             if (!empty($block['innerBlocks']) && is_array($block['innerBlocks'])) {
-                $count += $this->count_block_instances($block['innerBlocks'], $target_block_name, $fallback_name);
+                $inner = $this->count_block_instances_with_patterns($block['innerBlocks'], $target_block_name, $fallback_name, $patterns, $visited);
+                $counts['direct'] += $inner['direct'];
+                $counts['via_pattern'] += $inner['via_pattern'];
             }
         }
 
-        return $count;
+        return $counts;
+    }
+
+    /**
+     * Parsed blocks of a synced pattern, cached per request.
+     *
+     * @param int   $pattern_id Pattern post ID.
+     * @param array $patterns   Pattern contents keyed by ID.
+     * @return array
+     */
+    private function get_parsed_pattern($pattern_id, array $patterns) {
+        static $cache = [];
+
+        if (!isset($cache[$pattern_id])) {
+            $cache[$pattern_id] = parse_blocks($patterns[$pattern_id]);
+        }
+
+        return $cache[$pattern_id];
+    }
+
+    /**
+     * Post types that can hold module blocks but are not public: synced
+     * patterns, templates, and template parts.
+     *
+     * @return string[]
+     */
+    private function get_block_storage_post_types() {
+        return array_values(array_filter(['wp_block', 'wp_template', 'wp_template_part'], 'post_type_exists'));
     }
 
     /**
@@ -162,11 +220,17 @@ class SCMB_Insights {
         // 2. Fetch public post types to inspect
         $post_types = get_post_types(['public' => true], 'names');
         $post_types = array_values(array_diff($post_types, ['attachment', 'scmb_module']));
+        // Synced patterns, templates, and template parts are not public but hold blocks too.
+        $post_types = array_values(array_unique(array_merge($post_types, $this->get_block_storage_post_types())));
 
-        $post_type_objects = get_post_types(['public' => true], 'objects');
-        $post_type_labels  = [];
-        foreach ($post_type_objects as $pt_name => $pt_obj) {
-            $post_type_labels[$pt_name] = !empty($pt_obj->labels->singular_name) ? $pt_obj->labels->singular_name : $pt_name;
+        $post_type_labels = [];
+        foreach ($post_types as $pt_name) {
+            $pt_obj = get_post_type_object($pt_name);
+            $post_type_labels[$pt_name] = $pt_obj && !empty($pt_obj->labels->singular_name) ? $pt_obj->labels->singular_name : $pt_name;
+        }
+
+        if (isset($post_type_labels['wp_block'])) {
+            $post_type_labels['wp_block'] = __('Synced pattern', 'secure-custom-module-builder');
         }
 
         $post_statuses = ['publish', 'draft', 'pending', 'future', 'private'];
@@ -199,6 +263,14 @@ class SCMB_Insights {
             );
         }
 
+        // Synced pattern contents, so references to them can be followed.
+        $patterns = [];
+        foreach ($candidate_posts as $post_row) {
+            if ('wp_block' === $post_row->post_type) {
+                $patterns[(int) $post_row->ID] = $post_row->post_content;
+            }
+        }
+
         // 4. Cache parsed blocks per post ID
         $parsed_blocks_cache = [];
         $modules_data = [];
@@ -216,8 +288,13 @@ class SCMB_Insights {
                 foreach ($candidate_posts as $post_row) {
                     $content = $post_row->post_content;
 
-                    // Fast substring check to avoid unnecessary block parsing
-                    if (strpos($content, 'wp:acf/' . $mod_key) === false && strpos($content, 'wp:' . $mod_key) === false) {
+                    // Fast substring check to avoid unnecessary block parsing.
+                    // Content that only references synced patterns ("wp:block") is checked too.
+                    if (
+                        strpos($content, 'wp:acf/' . $mod_key) === false
+                        && strpos($content, 'wp:' . $mod_key) === false
+                        && (empty($patterns) || strpos($content, 'wp:block') === false)
+                    ) {
                         continue;
                     }
 
@@ -226,25 +303,38 @@ class SCMB_Insights {
                         $parsed_blocks_cache[$pid] = parse_blocks($content);
                     }
 
-                    $instances = $this->count_block_instances(
+                    $counts = $this->count_block_instances_with_patterns(
                         $parsed_blocks_cache[$pid],
                         $target_block_name,
-                        $fallback_name
+                        $fallback_name,
+                        $patterns,
+                        'wp_block' === $post_row->post_type ? [$pid] : []
                     );
+                    $instances = $counts['direct'] + $counts['via_pattern'];
 
                     if ($instances > 0) {
-                        $total_instances += $instances;
+                        $is_pattern = 'wp_block' === $post_row->post_type;
+                        $is_viewable = is_post_type_viewable($post_row->post_type);
+
+                        // A synced pattern is where the block is defined, not where it
+                        // renders; the pages using it are counted instead.
+                        if (!$is_pattern) {
+                            $total_instances += $instances;
+                        }
+
                         $title = !empty($post_row->post_title) ? $post_row->post_title : sprintf(__('(Post #%d - No Title)', 'secure-custom-module-builder'), $pid);
 
                         $module_posts[] = [
-                            'id'        => $pid,
-                            'title'     => $title,
-                            'type'      => $post_row->post_type,
-                            'type_name' => isset($post_type_labels[$post_row->post_type]) ? $post_type_labels[$post_row->post_type] : $post_row->post_type,
-                            'status'    => $post_row->post_status,
-                            'instances' => $instances,
-                            'edit_url'  => admin_url('post.php?post=' . $pid . '&action=edit'),
-                            'view_url'  => get_permalink($pid),
+                            'id'          => $pid,
+                            'title'       => $title,
+                            'type'        => $post_row->post_type,
+                            'type_name'   => isset($post_type_labels[$post_row->post_type]) ? $post_type_labels[$post_row->post_type] : $post_row->post_type,
+                            'status'      => $post_row->post_status,
+                            'instances'   => $instances,
+                            'via_pattern' => $counts['via_pattern'],
+                            'is_pattern'  => $is_pattern,
+                            'edit_url'    => get_edit_post_link($pid, 'url') ?: admin_url('post.php?post=' . $pid . '&action=edit'),
+                            'view_url'    => $is_viewable ? get_permalink($pid) : '',
                         ];
                     }
                 }
@@ -264,6 +354,9 @@ class SCMB_Insights {
                 'title'           => $module->post_title,
                 'label'           => $module_label,
                 'key'             => $mod_key,
+                // Only published, switched-on modules are registered as blocks.
+                'active'          => '1' === (string) get_post_meta($mod_id, 'module_status', true),
+                'post_status'     => $module->post_status,
                 'total_instances' => $total_instances,
                 'posts'           => $module_posts,
             ];
@@ -278,6 +371,26 @@ class SCMB_Insights {
         });
 
         return $modules_data;
+    }
+
+    /**
+     * Badges for modules that are not currently available as blocks.
+     *
+     * @param array $mod Module data.
+     * @return void
+     */
+    private function render_module_state_badges($mod) {
+        // Only published modules are registered as blocks, so show any other status.
+        if ('publish' !== $mod['post_status']) {
+            $status_object = get_post_status_object($mod['post_status']);
+            $status_label = $status_object && !empty($status_object->label) ? $status_object->label : ucfirst($mod['post_status']);
+
+            echo '<span class="scmb-insights-state-badge">' . esc_html($status_label) . '</span>';
+        }
+
+        if (empty($mod['active'])) {
+            echo '<span class="scmb-insights-state-badge is-inactive" title="' . esc_attr__('Not available in the block editor', 'secure-custom-module-builder') . '">' . esc_html__('Inactive', 'secure-custom-module-builder') . '</span>';
+        }
     }
 
     /**
@@ -359,6 +472,7 @@ class SCMB_Insights {
                                             <span class="scmb-insights-module-slug">
                                                 acf/<?php echo esc_html($mod['key']); ?>
                                             </span>
+                                            <?php $this->render_module_state_badges($mod); ?>
                                         </div>
                                         <span class="scmb-insights-badge <?php echo $mod['total_instances'] > 0 ? 'has-uses' : ''; ?>"
                                               title="<?php echo esc_attr(sprintf(_n('%d instance', '%d instances', $mod['total_instances'], 'secure-custom-module-builder'), $mod['total_instances'])); ?>">
@@ -374,7 +488,9 @@ class SCMB_Insights {
                     <div class="scmb-insights-content">
                         <?php foreach ($modules_data as $mod) :
                             $is_active = ((int) $mod['id'] === $selected_id);
-                            $posts_count = count($mod['posts']);
+                            $posts_count = count(array_filter($mod['posts'], function ($item) {
+                                return empty($item['is_pattern']);
+                            }));
                         ?>
                             <div class="scmb-insights-panel <?php echo $is_active ? 'is-active' : ''; ?>"
                                  data-module-id="<?php echo esc_attr($mod['id']); ?>"
@@ -385,6 +501,7 @@ class SCMB_Insights {
                                     <div class="scmb-insights-header-left">
                                         <div class="scmb-insights-title-row">
                                             <h2><?php echo esc_html($mod['title']); ?></h2>
+                                            <?php $this->render_module_state_badges($mod); ?>
                                             <span class="scmb-insights-usage-pill <?php echo $mod['total_instances'] > 0 ? 'has-uses' : 'has-no-uses'; ?>">
                                                 <?php
                                                 if ($mod['total_instances'] > 0) {
@@ -415,7 +532,7 @@ class SCMB_Insights {
                                     </div>
                                 </div>
 
-                                <?php if ($mod['total_instances'] === 0) : ?>
+                                <?php if (empty($mod['posts'])) : ?>
                                     <!-- Empty state for module with 0 uses -->
                                     <div class="scmb-insights-empty-state">
                                         <span class="dashicons dashicons-info-outline"></span>
@@ -469,15 +586,30 @@ class SCMB_Insights {
                                                                 </span>
                                                             <?php endif; ?>
                                                         </div>
+                                                        <?php if (!empty($post_item['is_pattern'])) : ?>
+                                                            <div class="scmb-insights-row-note"><?php esc_html_e('Defined in this synced pattern. Pages that use the pattern are listed separately.', 'secure-custom-module-builder'); ?></div>
+                                                        <?php elseif (!empty($post_item['via_pattern'])) : ?>
+                                                            <div class="scmb-insights-row-note">
+                                                                <?php
+                                                                printf(
+                                                                    /* translators: %d: Number of instances that come from synced patterns. */
+                                                                    esc_html(_n('%d of these comes from a synced pattern.', '%d of these come from synced patterns.', (int) $post_item['via_pattern'], 'secure-custom-module-builder')),
+                                                                    (int) $post_item['via_pattern']
+                                                                );
+                                                                ?>
+                                                            </div>
+                                                        <?php endif; ?>
                                                         <div class="scmb-insights-row-actions">
-                                                            <a href="<?php echo esc_url($post_item['view_url']); ?>"
-                                                               target="_blank"
-                                                               rel="noopener noreferrer"
-                                                               class="scmb-insights-action-link scmb-view-link">
-                                                                <span class="scmb-insights-action-text"><?php esc_html_e('View', 'secure-custom-module-builder'); ?></span>
-                                                                <span class="dashicons dashicons-external"></span>
-                                                            </a>
-                                                            <span class="scmb-action-sep">|</span>
+                                                            <?php if (!empty($post_item['view_url'])) : ?>
+                                                                <a href="<?php echo esc_url($post_item['view_url']); ?>"
+                                                                   target="_blank"
+                                                                   rel="noopener noreferrer"
+                                                                   class="scmb-insights-action-link scmb-view-link">
+                                                                    <span class="scmb-insights-action-text"><?php esc_html_e('View', 'secure-custom-module-builder'); ?></span>
+                                                                    <span class="dashicons dashicons-external"></span>
+                                                                </a>
+                                                                <span class="scmb-action-sep">|</span>
+                                                            <?php endif; ?>
                                                             <a href="<?php echo esc_url($post_item['edit_url']); ?>"
                                                                class="scmb-insights-action-link scmb-edit-link">
                                                                 <span class="scmb-insights-action-text"><?php esc_html_e('Edit', 'secure-custom-module-builder'); ?></span>

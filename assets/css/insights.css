@@ -453,3 +453,29 @@
     }
 }
 
+
+/* Draft / inactive module state */
+.scmb-insights-state-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    border-radius: 3px;
+    background: #fcf0db;
+    color: #8a5700;
+    vertical-align: middle;
+}
+
+.scmb-insights-state-badge.is-inactive {
+    background: #f0f0f1;
+    color: #50575e;
+}
+
+/* Rows found through synced patterns */
+.scmb-insights-row-note {
+    margin-top: 2px;
+    font-size: 12px;
+    color: #646970;
+}
