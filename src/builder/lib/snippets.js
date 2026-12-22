@@ -2,6 +2,7 @@
  * Template snippets for fields. Same output as the classic Field Snippets
  * panel in assets/js/admin.js.
  */
+import { __ } from '@wordpress/i18n';
 import { templateName } from './model';
 
 const spaces = ( count ) => ' '.repeat( count );
@@ -88,4 +89,48 @@ export function buildSnippet( node ) {
 	}
 
 	return leafSnippet( name, node.type );
+}
+
+/**
+ * Template tags a field makes available, for the inspector's tag list.
+ * Matches the helpers SCMB_Blocks adds to the rendering context.
+ *
+ * @param {Object} node Field node.
+ * @return {Array<{tag:string,insert:?string,hint:string}>} Tags; `insert` is the text inserted when it differs from `tag`.
+ */
+export function fieldTags( node ) {
+	const name = templateName( node );
+
+	if ( ! name ) {
+		return [];
+	}
+
+	if ( node.type === 'repeater' ) {
+		return [
+			{ tag: `{{#${ name }}}…{{/${ name }}}`, insert: `{{#${ name }}}\n\n{{/${ name }}}`, hint: __( 'loop over rows', 'secure-custom-module-builder' ) },
+			{ tag: `{{${ name }__count}}`, hint: __( 'number of rows', 'secure-custom-module-builder' ) },
+			{ tag: '{{__index}}', hint: __( '0, 1, 2… inside the loop', 'secure-custom-module-builder' ) },
+			{ tag: '{{__position}}', hint: __( '1, 2, 3… inside the loop', 'secure-custom-module-builder' ) },
+			{ tag: '{{#if __first}}', insert: '{{#if __first}}{{/if}}', hint: __( 'first row', 'secure-custom-module-builder' ) },
+			{ tag: '{{#if __last}}', insert: '{{#if __last}}{{/if}}', hint: __( 'last row', 'secure-custom-module-builder' ) },
+		];
+	}
+
+	const tags = [ { tag: `{{${ name }}}`, hint: node.type === 'image' ? __( 'attachment ID', 'secure-custom-module-builder' ) : __( 'value', 'secure-custom-module-builder' ) } ];
+
+	if ( node.type === 'image' ) {
+		tags.push( { tag: `{{${ name }__url}}`, hint: __( 'image URL', 'secure-custom-module-builder' ) }, { tag: `{{${ name }__alt}}`, hint: __( 'alt text', 'secure-custom-module-builder' ) } );
+	}
+
+	if ( node.type === 'url' ) {
+		tags.push( {
+			tag: `{{#if ${ name }__target}}`,
+			insert: `{{#if ${ name }__target}} target="_blank" rel="noopener noreferrer"{{/if}}`,
+			hint: __( 'open in new tab', 'secure-custom-module-builder' ),
+		} );
+	}
+
+	tags.push( { tag: `{{#if ${ name }}}`, insert: `{{#if ${ name }}}{{/if}}`, hint: __( 'only if filled in', 'secure-custom-module-builder' ) } );
+
+	return tags;
 }

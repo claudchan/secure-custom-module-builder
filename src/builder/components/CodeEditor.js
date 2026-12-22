@@ -90,6 +90,33 @@ export default function CodeEditor( { value, language, onChange, onReady, visibl
 		}
 	}, [ visible ] );
 
+	// CodeMirror only measures itself on refresh; redo it when the box changes
+	// size (problem list shown, preview resized, sidebar dragged).
+	useEffect( () => {
+		const container = containerRef.current;
+
+		if ( ! container || typeof window.ResizeObserver !== 'function' ) {
+			return undefined;
+		}
+
+		let frame = 0;
+		const observer = new window.ResizeObserver( () => {
+			window.cancelAnimationFrame( frame );
+			frame = window.requestAnimationFrame( () => {
+				if ( editorRef.current && container.offsetHeight ) {
+					editorRef.current.refresh();
+				}
+			} );
+		} );
+
+		observer.observe( container );
+
+		return () => {
+			window.cancelAnimationFrame( frame );
+			observer.disconnect();
+		};
+	}, [] );
+
 	if ( ! window.CodeMirror ) {
 		return (
 			<textarea

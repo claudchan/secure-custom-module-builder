@@ -2,13 +2,13 @@
  * Settings for the selected field.
  */
 import { __, sprintf } from '@wordpress/i18n';
-import { useState } from '@wordpress/element';
+import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import { Button, Notice, SelectControl, TextControl, ToggleControl } from '@wordpress/components';
 import { FIELD_TYPE_GROUPS, getTypeInfo } from '../lib/catalog';
 import { cloneNodeAsNew, templateName } from '../lib/model';
 import { normalizeFieldName, normalizeFieldNameWhileTyping } from '../lib/names';
-import { buildSnippet } from '../lib/snippets';
-import { findNode, insertNode, isContainer, moveNode, removeNode, updateNode } from '../lib/tree';
+import { buildSnippet, fieldTags } from '../lib/snippets';
+import { findNode, flattenTree, insertNode, isContainer, moveNode, removeNode, updateNode } from '../lib/tree';
 import ChoicesEditor from './ChoicesEditor';
 import Dashicon from './Dashicon';
 
@@ -59,17 +59,73 @@ function copyText( text ) {
 }
 
 /**
+ * Repeaters that contain a field, outermost first.
+ *
+ * @param {Object[]} fields Field tree.
+ * @param {Object}   parent Direct parent node, or null.
+ * @return {Object[]} Ancestor nodes.
+ */
+function ancestorsOf( fields, parent ) {
+	const chain = [];
+	let current = parent;
+
+	while ( current ) {
+		chain.unshift( current );
+		const found = findNode( fields, current.id );
+		current = found ? found.parent : null;
+	}
+
+	return chain;
+}
+
+/**
  * @param {Object}   props
+ * @param {Object[]} props.fields          Whole field tree (for breadcrumb and previous/next).
  * @param {Object}   props.location        { node, parent, index, siblings } of the selected field.
  * @param {Function} props.onFieldsChange  ( updater, key? ) => void.
- * @param {Function} props.onSelect        Select a field id (or null).
+ * @param {Function} props.onSelect        Open a field id (or null to close and deselect).
+ * @param {Function} props.onBack          Return to the field list, keeping the selection.
  * @param {Object[]} props.errors          Validation errors for this field.
  * @param {boolean}  props.isSavedModule   Whether the module exists on the server.
  * @param {Function} props.onInsertSnippet Insert a snippet into the HTML editor.
  */
-export default function FieldInspector( { location, onFieldsChange, onSelect, errors, isSavedModule, onInsertSnippet } ) {
+export default function FieldInspector( { fields, location, onFieldsChange, onSelect, onBack, errors, isSavedModule, onInsertSnippet } ) {
 	const { node, parent, index, siblings } = location;
 	const [ copied, setCopied ] = useState( false );
+	const rootRef = useRef( null );
+	const ancestors = useMemo( () => ancestorsOf( fields, parent ), [ fields, parent ] );
+	const order = useMemo( () => flattenTree( fields ).map( ( item ) => item.id ), [ fields ] );
+	const position = order.indexOf( node.id );
+	const previousId = position > 0 ? order[ position - 1 ] : null;
+	const nextId = position >= 0 && position < order.length - 1 ? order[ position + 1 ] : null;
+	const tags = fieldTags( node );
+
+	// Focus the panel when it opens so Escape and Alt+arrows work straight away.
+	useEffect( () => {
+		if ( rootRef.current && ! rootRef.current.contains( rootRef.current.ownerDocument.activeElement ) ) {
+			rootRef.current.focus( { preventScroll: true } );
+		}
+	}, [] );
+
+	const onKeyDown = ( event ) => {
+		if ( event.key === 'Escape' && ! event.defaultPrevented ) {
+			event.preventDefault();
+			onBack();
+		} else if (
+			event.altKey &&
+			( event.key === 'ArrowUp' || event.key === 'ArrowDown' ) &&
+			// Alt+Down opens a native dropdown; leave that alone.
+			event.target.tagName !== 'SELECT'
+		) {
+			const target = event.key === 'ArrowUp' ? previousId : nextId;
+
+			event.preventDefault();
+
+			if ( target ) {
+				onSelect( target );
+			}
+		}
+	};
 	const isTopLevel = ! parent;
 	const info = getTypeInfo( node.type );
 	const name = templateName( node );
@@ -202,64 +258,130 @@ export default function FieldInspector( { location, onFieldsChange, onSelect, er
 		);
 	};
 
+	const insertTag = ( text ) => onInsertSnippet( text );
+
+	const copySnippet = () =>
+		copyText( snippet ).then( () => {
+			setCopied( true );
+			window.setTimeout( () => setCopied( false ), 1200 );
+		} );
+
+	const dragText = ( text ) => ( event ) => {
+		event.dataTransfer.setData( 'text/plain', text );
+		event.dataTransfer.effectAllowed = 'copy';
+	};
+
+	const hasAdvanced =
+		siblings.length > 1 || !! parent || ( previousSibling && isContainer( previousSibling ) ) || ( node.extraOptions && node.extraOptions.length );
+
 	return (
-		<div className="scmb-inspector">
+		// eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+		<section
+			className="scmb-inspector"
+			ref={ rootRef }
+			tabIndex={ -1 }
+			onKeyDown={ onKeyDown }
+			aria-label={ sprintf(
+				/* translators: %s: field label. */
+				__( 'Settings for %s', 'secure-custom-module-builder' ),
+				node.label || name || __( 'Untitled field', 'secure-custom-module-builder' )
+			) }
+		>
 			<div className="scmb-inspector__header">
-				<Dashicon icon={ info.icon } />
-				<h3>{ node.label || __( 'Untitled field', 'secure-custom-module-builder' ) }</h3>
-				<Button size="small" onClick={ () => onSelect( null ) } label={ __( 'Close field settings', 'secure-custom-module-builder' ) }>
-					<Dashicon icon="no-alt" />
+				<Button
+					size="compact"
+					className="scmb-inspector__back"
+					onClick={ onBack }
+					label={ __( 'Back to all fields (Esc)', 'secure-custom-module-builder' ) }
+					showTooltip
+				>
+					<Dashicon icon="arrow-left-alt2" />
+					<span>{ __( 'Fields', 'secure-custom-module-builder' ) }</span>
 				</Button>
+				<div className="scmb-inspector__nav">
+					<Button
+						size="small"
+						disabled={ ! previousId }
+						onClick={ () => onSelect( previousId ) }
+						label={ __( 'Previous field (Alt+Up)', 'secure-custom-module-builder' ) }
+						showTooltip
+					>
+						<Dashicon icon="arrow-up-alt2" />
+					</Button>
+					<Button
+						size="small"
+						disabled={ ! nextId }
+						onClick={ () => onSelect( nextId ) }
+						label={ __( 'Next field (Alt+Down)', 'secure-custom-module-builder' ) }
+						showTooltip
+					>
+						<Dashicon icon="arrow-down-alt2" />
+					</Button>
+				</div>
 			</div>
 
-			{ errors.map( ( error, i ) => (
-				<Notice key={ i } status="error" isDismissible={ false }>
-					{ error.message }
-				</Notice>
-			) ) }
+			<div className="scmb-inspector__title">
+				<Dashicon icon={ info.icon } />
+				<div className="scmb-inspector__title-text">
+					{ ancestors.length ? (
+						<nav className="scmb-inspector__crumbs" aria-label={ __( 'Parent repeaters', 'secure-custom-module-builder' ) }>
+							{ ancestors.map( ( ancestor ) => (
+								<span key={ ancestor.id }>
+									<button type="button" className="scmb-inspector__crumb" onClick={ () => onSelect( ancestor.id ) }>
+										{ ancestor.label || templateName( ancestor ) || __( 'Untitled field', 'secure-custom-module-builder' ) }
+									</button>
+									<span aria-hidden="true"> › </span>
+								</span>
+							) ) }
+						</nav>
+					) : null }
+					<h3>{ node.label || __( 'Untitled field', 'secure-custom-module-builder' ) }</h3>
+				</div>
+				<span className="scmb-inspector__type">{ info.label }</span>
+			</div>
 
 			<div className="scmb-inspector__body">
-				<TextControl
-					__next40pxDefaultSize
-					__nextHasNoMarginBottom
-					label={ __( 'Label', 'secure-custom-module-builder' ) }
-					help={ __( 'Shown to editors in the block sidebar.', 'secure-custom-module-builder' ) }
-					value={ node.label }
-					onChange={ ( value ) => {
-						const changes = { label: value.replace( /[\r\n]+/g, ' ' ) };
+				{ errors.map( ( error, i ) => (
+					<Notice key={ i } status="error" isDismissible={ false }>
+						{ error.message }
+					</Notice>
+				) ) }
 
-						if ( node.nameAuto ) {
-							changes.name = normalizeFieldName( value );
-						}
+				<div className="scmb-inspector__row">
+					<TextControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
+						label={ __( 'Label', 'secure-custom-module-builder' ) }
+						help={ __( 'Shown to editors in the block sidebar.', 'secure-custom-module-builder' ) }
+						value={ node.label }
+						onChange={ ( value ) => {
+							const changes = { label: value.replace( /[\r\n]+/g, ' ' ) };
 
-						patch( changes, 'label' );
-					} }
-				/>
+							if ( node.nameAuto ) {
+								changes.name = normalizeFieldName( value );
+							}
 
-				<TextControl
-					__next40pxDefaultSize
-					__nextHasNoMarginBottom
-					className="scmb-input--code"
-					label={ __( 'Field name', 'secure-custom-module-builder' ) }
-					help={
-						name
-							? sprintf(
-									/* translators: %s: template tag. */
-									__( 'Use %s in the template.', 'secure-custom-module-builder' ),
-									`{{${ name }}}`
-							  )
-							: __( 'Lowercase letters, numbers, and underscores.', 'secure-custom-module-builder' )
-					}
-					value={ node.name }
-					onChange={ ( value ) => patch( { name: normalizeFieldNameWhileTyping( value ), nameAuto: false }, 'name' ) }
-					onBlur={ () => {
-						const normalized = normalizeFieldName( node.name );
+							patch( changes, 'label' );
+						} }
+					/>
 
-						if ( normalized !== node.name && ! ( oldName !== null && node.name === oldName ) ) {
-							patch( { name: normalized } );
-						}
-					} }
-				/>
+					<TextControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
+						className="scmb-input--code"
+						label={ __( 'Field name', 'secure-custom-module-builder' ) }
+						help={ __( 'Lowercase letters, numbers, and underscores.', 'secure-custom-module-builder' ) }
+						value={ node.name }
+						onChange={ ( value ) => patch( { name: normalizeFieldNameWhileTyping( value ), nameAuto: false }, 'name' ) }
+						onBlur={ () => {
+							const normalized = normalizeFieldName( node.name );
+
+							if ( normalized !== node.name && ! ( oldName !== null && node.name === oldName ) ) {
+								patch( { name: normalized } );
+							}
+						} }
+					/>
+				</div>
 
 				{ renamed ? (
 					<Notice status="warning" isDismissible={ false }>
@@ -274,21 +396,23 @@ export default function FieldInspector( { location, onFieldsChange, onSelect, er
 					</Notice>
 				) : null }
 
-				<SelectControl
-					__next40pxDefaultSize
-					__nextHasNoMarginBottom
-					label={ __( 'Field type', 'secure-custom-module-builder' ) }
-					value={ node.type }
-					options={ typeOptions }
-					onChange={ changeType }
-				/>
+				<div className="scmb-inspector__row scmb-inspector__row--type">
+					<SelectControl
+						__next40pxDefaultSize
+						__nextHasNoMarginBottom
+						label={ __( 'Field type', 'secure-custom-module-builder' ) }
+						value={ node.type }
+						options={ typeOptions }
+						onChange={ changeType }
+					/>
 
-				<ToggleControl
-					__nextHasNoMarginBottom
-					label={ __( 'Required', 'secure-custom-module-builder' ) }
-					checked={ node.required }
-					onChange={ ( checked ) => patch( { required: checked } ) }
-				/>
+					<ToggleControl
+						__nextHasNoMarginBottom
+						label={ __( 'Required', 'secure-custom-module-builder' ) }
+						checked={ node.required }
+						onChange={ ( checked ) => patch( { required: checked } ) }
+					/>
+				</div>
 
 				{ node.type === 'select' ? (
 					<>
@@ -316,15 +440,32 @@ export default function FieldInspector( { location, onFieldsChange, onSelect, er
 							value={ node.max ? String( node.max ) : '' }
 							onChange={ ( value ) => patch( { max: Math.max( 0, parseInt( value, 10 ) || 0 ) }, 'max' ) }
 						/>
-						<p className="scmb-help">
-							{ node.children.length
-								? sprintf(
+						{ node.children.length ? (
+							<div className="scmb-inspector__children">
+								<div className="scmb-snippet__label">
+									{ sprintf(
 										/* translators: %d: number of fields. */
-										__( 'This repeater has %d fields. Drag fields under it (drag right) to add more, or click a field type while it is selected.', 'secure-custom-module-builder' ),
+										__( 'Fields inside (%d)', 'secure-custom-module-builder' ),
 										node.children.length
-								  )
-								: __( 'Empty repeater. Click a field type while it is selected, or drag a field under it and to the right.', 'secure-custom-module-builder' ) }
-						</p>
+									) }
+								</div>
+								<ul>
+									{ node.children.map( ( child ) => (
+										<li key={ child.id }>
+											<button type="button" onClick={ () => onSelect( child.id ) }>
+												<Dashicon icon={ getTypeInfo( child.type ).icon } />
+												<span>{ child.label || <em>{ __( 'Untitled field', 'secure-custom-module-builder' ) }</em> }</span>
+												<code>{ templateName( child ) || '—' }</code>
+											</button>
+										</li>
+									) ) }
+								</ul>
+							</div>
+						) : (
+							<p className="scmb-help">
+								{ __( 'Empty repeater. Go back to the field list and click a field type while it is selected, or drag a field under it and to the right.', 'secure-custom-module-builder' ) }
+							</p>
+						) }
 						{ node.invalidLines ? (
 							<Notice status="warning" isDismissible={ false }>
 								{ sprintf(
@@ -337,22 +478,45 @@ export default function FieldInspector( { location, onFieldsChange, onSelect, er
 					</>
 				) : null }
 
-				{ node.extraOptions && node.extraOptions.length ? (
-					<p className="scmb-help">
-						{ __( 'Other options kept as is:', 'secure-custom-module-builder' ) } <code>{ node.extraOptions.join( '|' ) }</code>
-					</p>
+				{ tags.length ? (
+					<div className="scmb-tags">
+						<div className="scmb-snippet__label">{ __( 'Template tags', 'secure-custom-module-builder' ) }</div>
+						<ul className="scmb-tags__list">
+							{ tags.map( ( item ) => (
+								<li key={ item.tag }>
+									<button
+										type="button"
+										className="scmb-tags__tag"
+										draggable
+										onDragStart={ dragText( item.insert || item.tag ) }
+										onClick={ () => insertTag( item.insert || item.tag ) }
+										title={ __( 'Click to insert into the HTML template, or drag it there', 'secure-custom-module-builder' ) }
+									>
+										<code>{ item.tag }</code>
+									</button>
+									<span className="scmb-tags__hint">{ item.hint }</span>
+								</li>
+							) ) }
+						</ul>
+						{ ! isTopLevel ? (
+							<p className="scmb-help">
+								{ sprintf(
+									/* translators: %s: parent repeater template name. */
+									__( 'Use these inside the {{#%s}} loop.', 'secure-custom-module-builder' ),
+									templateName( parent )
+								) }
+							</p>
+						) : null }
+					</div>
 				) : null }
 
 				{ snippet ? (
 					<div className="scmb-snippet">
-						<div className="scmb-snippet__label">{ __( 'Template snippet', 'secure-custom-module-builder' ) }</div>
+						<div className="scmb-snippet__label">{ __( 'Starter markup', 'secure-custom-module-builder' ) }</div>
 						<pre
 							className="scmb-snippet__code"
 							draggable
-							onDragStart={ ( event ) => {
-								event.dataTransfer.setData( 'text/plain', snippet );
-								event.dataTransfer.effectAllowed = 'copy';
-							} }
+							onDragStart={ dragText( snippet ) }
 							title={ __( 'Drag into the HTML template', 'secure-custom-module-builder' ) }
 						>
 							{ snippet }
@@ -361,66 +525,66 @@ export default function FieldInspector( { location, onFieldsChange, onSelect, er
 							<Button variant="secondary" size="small" onClick={ () => onInsertSnippet( snippet ) }>
 								{ __( 'Insert into HTML', 'secure-custom-module-builder' ) }
 							</Button>
-							<Button
-								variant="tertiary"
-								size="small"
-								onClick={ () =>
-									copyText( snippet ).then( () => {
-										setCopied( true );
-										window.setTimeout( () => setCopied( false ), 1200 );
-									} )
-								}
-							>
+							<Button variant="tertiary" size="small" onClick={ copySnippet }>
 								{ copied ? __( 'Copied', 'secure-custom-module-builder' ) : __( 'Copy', 'secure-custom-module-builder' ) }
 							</Button>
-							<span className="scmb-help">{ __( 'or drag it into the editor', 'secure-custom-module-builder' ) }</span>
 						</div>
 					</div>
 				) : null }
 
-				<div className="scmb-inspector__section">
-					<div className="scmb-snippet__label">{ __( 'Position', 'secure-custom-module-builder' ) }</div>
-					<div className="scmb-inspector__buttons">
-						<Button variant="secondary" size="small" disabled={ index === 0 } onClick={ () => move( parent ? parent.id : null, index - 1 ) }>
-							<Dashicon icon="arrow-up-alt2" />
-							{ __( 'Up', 'secure-custom-module-builder' ) }
-						</Button>
-						<Button variant="secondary" size="small" disabled={ index === siblings.length - 1 } onClick={ () => move( parent ? parent.id : null, index + 1 ) }>
-							<Dashicon icon="arrow-down-alt2" />
-							{ __( 'Down', 'secure-custom-module-builder' ) }
-						</Button>
-						{ parent ? (
-							<Button variant="secondary" size="small" onClick={ moveOut }>
-								<Dashicon icon="arrow-left-alt2" />
-								{ __( 'Out of repeater', 'secure-custom-module-builder' ) }
-							</Button>
-						) : null }
-						{ previousSibling && isContainer( previousSibling ) ? (
-							<Button
-								variant="secondary"
-								size="small"
-								onClick={ () => move( previousSibling.id, previousSibling.children.length ) }
-							>
-								<Dashicon icon="arrow-right-alt2" />
-								{ sprintf(
-									/* translators: %s: repeater label. */
-									__( 'Into "%s"', 'secure-custom-module-builder' ),
-									previousSibling.label || templateName( previousSibling )
-								) }
-							</Button>
-						) : null }
-					</div>
-				</div>
-
-				<div className="scmb-inspector__buttons scmb-inspector__danger">
-					<Button variant="secondary" size="small" onClick={ duplicate }>
-						{ __( 'Duplicate', 'secure-custom-module-builder' ) }
-					</Button>
-					<Button variant="secondary" size="small" isDestructive onClick={ remove }>
-						{ __( 'Delete field', 'secure-custom-module-builder' ) }
-					</Button>
-				</div>
+				{ hasAdvanced ? (
+					<details className="scmb-inspector__advanced">
+						<summary>{ __( 'Advanced', 'secure-custom-module-builder' ) }</summary>
+						<div className="scmb-inspector__advanced-body">
+							<div className="scmb-snippet__label">{ __( 'Position', 'secure-custom-module-builder' ) }</div>
+							<div className="scmb-inspector__buttons">
+								<Button variant="secondary" size="small" disabled={ index === 0 } onClick={ () => move( parent ? parent.id : null, index - 1 ) }>
+									<Dashicon icon="arrow-up-alt2" />
+									{ __( 'Up', 'secure-custom-module-builder' ) }
+								</Button>
+								<Button variant="secondary" size="small" disabled={ index === siblings.length - 1 } onClick={ () => move( parent ? parent.id : null, index + 1 ) }>
+									<Dashicon icon="arrow-down-alt2" />
+									{ __( 'Down', 'secure-custom-module-builder' ) }
+								</Button>
+								{ parent ? (
+									<Button variant="secondary" size="small" onClick={ moveOut }>
+										<Dashicon icon="arrow-left-alt2" />
+										{ __( 'Out of repeater', 'secure-custom-module-builder' ) }
+									</Button>
+								) : null }
+								{ previousSibling && isContainer( previousSibling ) ? (
+									<Button
+										variant="secondary"
+										size="small"
+										onClick={ () => move( previousSibling.id, previousSibling.children.length ) }
+									>
+										<Dashicon icon="arrow-right-alt2" />
+										{ sprintf(
+											/* translators: %s: repeater label. */
+											__( 'Into "%s"', 'secure-custom-module-builder' ),
+											previousSibling.label || templateName( previousSibling )
+										) }
+									</Button>
+								) : null }
+							</div>
+							{ node.extraOptions && node.extraOptions.length ? (
+								<p className="scmb-help">
+									{ __( 'Other options kept as is:', 'secure-custom-module-builder' ) } <code>{ node.extraOptions.join( '|' ) }</code>
+								</p>
+							) : null }
+						</div>
+					</details>
+				) : null }
 			</div>
-		</div>
+
+			<div className="scmb-inspector__footer">
+				<Button variant="secondary" size="small" onClick={ duplicate }>
+					{ __( 'Duplicate', 'secure-custom-module-builder' ) }
+				</Button>
+				<Button variant="secondary" size="small" isDestructive onClick={ remove }>
+					{ __( 'Delete field', 'secure-custom-module-builder' ) }
+				</Button>
+			</div>
+		</section>
 	);
 }

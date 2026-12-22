@@ -1,7 +1,7 @@
 /**
  * Collapsible HTML / CSS / JavaScript editors.
  */
-import { __ } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import { useState, useEffect } from '@wordpress/element';
 import CodeEditor from './CodeEditor';
 import Dashicon from './Dashicon';
@@ -35,8 +35,11 @@ function loadOpenPanels() {
  * @param {Function} props.onHtmlReady Receives the HTML CodeMirror instance.
  * @param {number}   props.htmlOpenRequest Incremented to force the HTML panel open.
  * @param {?string}  props.jsNotice    Note shown on the JavaScript panel (e.g. not yet approved).
+ * @param {Object[]} props.htmlProblems Template tag problems: { line, ch, message }.
+ * @param {Function} props.onJumpTo    ( line, ch ) => void, moves the HTML cursor there.
  */
-export default function CodePanels( { code, onChange, onHtmlReady, htmlOpenRequest, jsNotice } ) {
+export default function CodePanels( { code, onChange, onHtmlReady, htmlOpenRequest, jsNotice, htmlProblems = [], onJumpTo } ) {
+	const [ problemsOpen, setProblemsOpen ] = useState( true );
 	const [ open, setOpen ] = useState( loadOpenPanels );
 
 	useEffect( () => {
@@ -73,6 +76,16 @@ export default function CodePanels( { code, onChange, onHtmlReady, htmlOpenReque
 							>
 								<Dashicon icon={ isOpen ? 'arrow-down-alt2' : 'arrow-right-alt2' } />
 								<span>{ panel.label }</span>
+								{ panel.key === 'module_html' && htmlProblems.length ? (
+									<span className="scmb-code-panel__warning">
+										<Dashicon icon="warning" />
+										{ sprintf(
+											/* translators: %d: number of template tag problems. */
+											_n( '%d tag problem', '%d tag problems', htmlProblems.length, 'secure-custom-module-builder' ),
+											htmlProblems.length
+										) }
+									</span>
+								) : null }
 								{ panel.key === 'module_js' && jsNotice ? (
 									<span className="scmb-code-panel__warning" title={ jsNotice }>
 										<Dashicon icon="warning" />
@@ -86,6 +99,35 @@ export default function CodePanels( { code, onChange, onHtmlReady, htmlOpenReque
 							</button>
 						</h2>
 						<div className="scmb-code-panel__body" hidden={ ! isOpen }>
+							{ panel.key === 'module_html' && htmlProblems.length ? (
+								<div className="scmb-template-problems">
+									<button
+										type="button"
+										className="scmb-template-problems__toggle"
+										aria-expanded={ problemsOpen }
+										onClick={ () => setProblemsOpen( ! problemsOpen ) }
+									>
+										<Dashicon icon={ problemsOpen ? 'arrow-down-alt2' : 'arrow-right-alt2' } />
+										{ __( 'These tags will not render as intended. Saving still works.', 'secure-custom-module-builder' ) }
+									</button>
+									{ problemsOpen ? (
+										<ul>
+											{ htmlProblems.map( ( problem, i ) => (
+												<li key={ i }>
+													<button type="button" onClick={ () => onJumpTo && onJumpTo( problem.line, problem.ch ) }>
+														{ sprintf(
+															/* translators: %d: line number. */
+															__( 'Line %d', 'secure-custom-module-builder' ),
+															problem.line
+														) }
+													</button>
+													<span>{ problem.message }</span>
+												</li>
+											) ) }
+										</ul>
+									) : null }
+								</div>
+							) : null }
 							{ panel.key === 'module_js' && jsNotice ? (
 								<p className="scmb-code-panel__notice" role="status">
 									{ jsNotice }

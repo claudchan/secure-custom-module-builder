@@ -444,7 +444,11 @@ body.scmb-builder-screen {
 	}
 
 	&__warning {
+		display: inline-flex;
+		gap: 2px;
+		align-items: center;
 		color: #f0b849;
+		font-weight: 400;
 	}
 
 	&__notice {
@@ -456,12 +460,64 @@ body.scmb-builder-screen {
 	}
 }
 
+.scmb-template-problems {
+	flex: 0 0 auto;
+	max-height: 40%;
+	overflow-y: auto;
+	color: #1e1e1e;
+	font-size: 12px;
+	background: #fcf9e8;
+	border-bottom: 1px solid #f0d58a;
+
+	&__toggle {
+		display: flex;
+		gap: 4px;
+		align-items: center;
+		width: 100%;
+		padding: 6px 10px;
+		color: #8a4d00;
+		font-weight: 600;
+		text-align: left;
+		cursor: pointer;
+		background: none;
+		border: 0;
+	}
+
+	ul {
+		margin: 0;
+		padding: 0 12px 8px 30px;
+	}
+
+	li {
+		display: flex;
+		gap: 8px;
+		align-items: baseline;
+		margin: 0 0 4px;
+	}
+
+	li button {
+		flex: 0 0 auto;
+		padding: 0;
+		color: $accent;
+		font-size: 12px;
+		white-space: nowrap;
+		text-decoration: underline;
+		cursor: pointer;
+		background: none;
+		border: 0;
+	}
+}
+
 .scmb-code-editor {
 	height: 100%;
 
 	.CodeMirror {
 		height: 100%;
 		font-size: 13px;
+	}
+
+	.scmb-cm-problem {
+		background: rgba(240, 184, 73, 0.18);
 	}
 }
 
@@ -621,11 +677,6 @@ body.scmb-builder-screen {
 		min-height: 0;
 		padding: 10px 10px 6px;
 		border-bottom: 1px solid $border;
-	}
-
-	// Fixed share for the list so a long inspector cannot squeeze it.
-	&.has-selection &__list {
-		flex: 0 0 45%;
 	}
 
 	// Only the field list scrolls, so the palette stays reachable while dragging.
@@ -908,46 +959,163 @@ body.scmb-builder-screen {
 	flex-direction: column;
 	min-height: 0;
 
-	&--empty {
-		flex: 0 0 auto;
-		align-items: center;
-		justify-content: center;
-		padding: 16px;
-		color: $muted;
-		text-align: center;
-
-		.dashicons {
-			width: 32px;
-			height: 32px;
-			font-size: 32px;
-			color: #c3c4c7;
-		}
+	&:focus {
+		outline: none;
 	}
 
 	&__header {
 		display: flex;
 		gap: 8px;
 		align-items: center;
-		padding: 10px 10px 10px 14px;
+		justify-content: space-between;
+		padding: 6px 8px;
+		border-bottom: 1px solid $border;
+	}
+
+	&__back.components-button {
+		gap: 2px;
+		padding-right: 10px;
+		font-weight: 600;
+	}
+
+	&__nav {
+		display: flex;
+		gap: 2px;
+	}
+
+	&__title {
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		padding: 12px 14px;
+		background: #f6f7f7;
 		border-bottom: 1px solid $border;
 
+		> .dashicons {
+			flex: 0 0 auto;
+			color: $muted;
+		}
+
 		h3 {
-			flex: 1 1 auto;
 			margin: 0;
 			overflow: hidden;
-			font-size: 14px;
+			font-size: 15px;
+			line-height: 1.3;
 			white-space: nowrap;
 			text-overflow: ellipsis;
 		}
+	}
+
+	&__title-text {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+
+	&__crumbs {
+		overflow: hidden;
+		color: $muted;
+		font-size: 12px;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	&__crumb {
+		padding: 0;
+		color: $accent;
+		font-size: inherit;
+		cursor: pointer;
+		background: none;
+		border: 0;
+
+		&:hover,
+		&:focus-visible {
+			text-decoration: underline;
+		}
+	}
+
+	&__type {
+		flex: 0 0 auto;
+		padding: 2px 8px;
+		color: $muted;
+		font-size: 11px;
+		background: $surface;
+		border: 1px solid $border;
+		border-radius: 10px;
 	}
 
 	&__body {
 		display: flex;
 		flex: 1 1 auto;
 		flex-direction: column;
-		gap: 14px;
+		gap: 16px;
 		padding: 14px;
 		overflow-y: auto;
+	}
+
+	// Two columns once the panel is wide enough, one column when narrow.
+	&__row {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+		gap: 16px 12px;
+		align-items: start;
+
+		&--type {
+			align-items: end;
+
+			.components-toggle-control {
+				padding-bottom: 10px;
+			}
+		}
+	}
+
+	&__children {
+		ul {
+			margin: 0;
+			border: 1px solid $border;
+			border-radius: 4px;
+		}
+
+		li {
+			margin: 0;
+
+			& + li {
+				border-top: 1px solid $border;
+			}
+		}
+
+		button {
+			display: flex;
+			gap: 8px;
+			align-items: center;
+			width: 100%;
+			padding: 7px 10px;
+			color: #1e1e1e;
+			text-align: left;
+			cursor: pointer;
+			background: none;
+			border: 0;
+
+			&:hover,
+			&:focus-visible {
+				color: $accent;
+				background: #f0f6fc;
+			}
+
+			span {
+				flex: 1 1 auto;
+				min-width: 0;
+				overflow: hidden;
+				white-space: nowrap;
+				text-overflow: ellipsis;
+			}
+
+			code {
+				padding: 0;
+				color: $muted;
+				font-size: 11px;
+				background: none;
+			}
+		}
 	}
 
 	&__buttons {
@@ -960,13 +1128,101 @@ body.scmb-builder-screen {
 		}
 	}
 
-	&__danger {
-		padding-top: 12px;
+	&__advanced {
+		border-top: 1px solid $border;
+
+		summary {
+			padding: 10px 0 0;
+			font-weight: 600;
+			cursor: pointer;
+		}
+	}
+
+	&__advanced-body {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding-top: 10px;
+
+		.scmb-snippet__label {
+			margin-bottom: 0;
+		}
+	}
+
+	&__footer {
+		display: flex;
+		flex: 0 0 auto;
+		gap: 6px;
+		justify-content: space-between;
+		padding: 10px 14px;
+		background: $surface;
 		border-top: 1px solid $border;
 	}
 
 	.components-notice {
 		margin: 0;
+	}
+}
+
+.scmb-tags {
+	&__list {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		margin: 0 0 6px;
+	}
+
+	li {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+		align-items: center;
+		margin: 0;
+	}
+
+	&__tag {
+		max-width: 100%;
+		padding: 3px 8px;
+		cursor: grab;
+		background: #2e3440;
+		border: 1px solid transparent;
+		border-radius: 4px;
+
+		code {
+			padding: 0;
+			color: #e5e9f0;
+			font-size: 12px;
+			word-break: break-all;
+			background: none;
+		}
+
+		&:hover,
+		&:focus-visible {
+			border-color: $accent;
+			outline: none;
+			box-shadow: 0 0 0 1px $accent;
+		}
+	}
+
+	&__hint {
+		color: $muted;
+		font-size: 12px;
+	}
+}
+
+.scmb-resizer--vertical {
+	flex: 0 0 4px;
+	cursor: col-resize;
+	background: $border;
+}
+
+body.scmb-is-resizing {
+	cursor: col-resize;
+	user-select: none;
+
+	// Keep the preview iframe from swallowing pointer events mid-drag.
+	iframe {
+		pointer-events: none;
 	}
 }
 

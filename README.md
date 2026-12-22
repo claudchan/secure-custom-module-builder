@@ -5,7 +5,7 @@ Tags: blocks, acf, gutenberg, module builder, custom blocks
 Requires at least: 6.0  
 Tested up to: 7.1.2  
 Requires PHP: 8.5  
-Stable tag: 1.0.32  
+Stable tag: 1.0.33  
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -47,6 +47,19 @@ Once activated, navigate to **Module Builder** in the WordPress admin sidebar.
 * **View sitewide usage:** Go to **Module Builder > Module Insights** to see where each module is used across the site.
 
 ## Changelog
+
+### 1.0.33
+* In the Module Builder, clicking a field now opens its settings in the full height of the right-hand panel instead of a small area under the field list.
+Use **← Fields** or Esc to go back.
+Up/down buttons (or Alt+↑ / Alt+↓) move to the previous or next field, including fields inside repeaters.
+A breadcrumb shows which repeater a field is in, and a repeater lists its fields so you can open them directly.
+The module list on the left hides while a field is open and comes back when you return to the list.
+* Field settings are laid out in two columns when there is room, with Duplicate and Delete always visible at the bottom and the move buttons under **Advanced**.
+* Each field lists the template tags it provides (for example `{{image__url}}` and `{{image__alt}}` for an image, `{{slides__count}}` and `{{#if __first}}` for a repeater). Click a tag to insert it into the HTML template, or drag it there.
+* The right-hand panel can be resized by dragging its left edge (double-click to reset). The width is remembered.
+* The HTML editor now warns about template tags that will not render as intended: unclosed or crossed `{{#if}}` and `{{#repeater}}` tags, `{{else}}` outside an `{{#if}}`, sections that name a field that is not a repeater, and unsupported tags such as `{{#unless}}`.
+Each warning links to its line, and the line is highlighted. Saving is never blocked.
+* The code editors now redraw correctly when the preview or the panels around them are resized.
 
 ### 1.0.32
 * Added a new full-screen Module Builder that replaces the module edit screen.

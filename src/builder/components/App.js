@@ -15,7 +15,8 @@ import {
 	validateDocument,
 } from '../lib/model';
 import { normalizeModuleKey } from '../lib/names';
-import { nodeAtPath, pathOf } from '../lib/tree';
+import { checkTemplate } from '../lib/templateCheck';
+import { findNode, nodeAtPath, pathOf } from '../lib/tree';
 import CodePanels from './CodePanels';
 import Dashicon from './Dashicon';
 import FieldsPanel from './FieldsPanel';
@@ -124,6 +125,69 @@ function PreviewResizer( { height, onResize } ) {
 	);
 }
 
+const SIDEBAR_MIN = 300;
+const SIDEBAR_MAX = 640;
+
+const clampSidebar = ( width ) =>
+	Math.round( Math.max( SIDEBAR_MIN, Math.min( SIDEBAR_MAX, window.innerWidth - 480, width ) ) );
+
+/**
+ * Drag handle on the sidebar's left edge that resizes its width.
+ *
+ * @param {Object}   props
+ * @param {number}   props.width    Current width.
+ * @param {Function} props.onResize ( width ) => void.
+ */
+function SidebarResizer( { width, onResize } ) {
+	const startDrag = ( event ) => {
+		event.preventDefault();
+		const startX = event.clientX;
+		const startWidth = width;
+		const target = event.currentTarget;
+
+		target.setPointerCapture( event.pointerId );
+		document.body.classList.add( 'scmb-is-resizing' );
+
+		const move = ( moveEvent ) => onResize( clampSidebar( startWidth + ( startX - moveEvent.clientX ) ) );
+
+		const stop = () => {
+			document.body.classList.remove( 'scmb-is-resizing' );
+			target.removeEventListener( 'pointermove', move );
+			target.removeEventListener( 'pointerup', stop );
+			target.removeEventListener( 'pointercancel', stop );
+		};
+
+		target.addEventListener( 'pointermove', move );
+		target.addEventListener( 'pointerup', stop );
+		target.addEventListener( 'pointercancel', stop );
+	};
+
+	return (
+		<div
+			className="scmb-resizer scmb-resizer--vertical"
+			role="separator"
+			aria-orientation="vertical"
+			aria-label={ __( 'Resize fields panel', 'secure-custom-module-builder' ) }
+			aria-valuenow={ width }
+			aria-valuemin={ SIDEBAR_MIN }
+			aria-valuemax={ SIDEBAR_MAX }
+			tabIndex={ 0 }
+			title={ __( 'Drag to resize. Double-click to reset.', 'secure-custom-module-builder' ) }
+			onPointerDown={ startDrag }
+			onDoubleClick={ () => onResize( 360 ) }
+			onKeyDown={ ( event ) => {
+				if ( event.key === 'ArrowLeft' ) {
+					event.preventDefault();
+					onResize( clampSidebar( width + 20 ) );
+				} else if ( event.key === 'ArrowRight' ) {
+					event.preventDefault();
+					onResize( clampSidebar( width - 20 ) );
+				}
+			} }
+		/>
+	);
+}
+
 export default function App() {
 	const config = getConfig();
 	const [ moduleId, setModuleId ] = useState( config.moduleId || 0 );
@@ -136,6 +200,7 @@ export default function App() {
 	const [ thumbnailUrl, setThumbnailUrl ] = useState( '' );
 	const [ jsApproved, setJsApproved ] = useState( true );
 	const [ selectedId, setSelectedId ] = useState( null );
+	const [ fieldOpen, setFieldOpen ] = useState( false );
 	const [ loadError, setLoadError ] = useState( null );
 	const [ notice, setNotice ] = useState( null );
 	const [ isSaving, setIsSaving ] = useState( false );
@@ -146,9 +211,35 @@ export default function App() {
 	const [ sidebarTab, setSidebarTab ] = useState( 'fields' );
 	const [ htmlOpenRequest, setHtmlOpenRequest ] = useState( 0 );
 	const [ showAllErrors, setShowAllErrors ] = useState( false );
+	const [ sidebarWidth, setSidebarWidth ] = useState( () => clampSidebar( readPref( 'sidebarWidth', 360 ) ) );
 	const htmlEditorRef = useRef( null );
+	const [ htmlEditorReady, setHtmlEditorReady ] = useState( false );
+	// The module list is hidden while a field's settings are open, then comes back.
+	const listAutoHidden = useRef( false );
 
-	useEffect( () => writePref( 'listOpen', listOpen ), [ listOpen ] );
+	const openField = useCallback( ( id ) => {
+		setSelectedId( id );
+		setFieldOpen( !! id );
+	}, [] );
+
+	useEffect( () => {
+		if ( fieldOpen && listOpen ) {
+			listAutoHidden.current = true;
+			setListOpen( false );
+		} else if ( ! fieldOpen && listAutoHidden.current ) {
+			listAutoHidden.current = false;
+			setListOpen( true );
+		}
+		// Only reacts to the field opening or closing.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [ fieldOpen ] );
+
+	useEffect( () => {
+		if ( ! listAutoHidden.current ) {
+			writePref( 'listOpen', listOpen );
+		}
+	}, [ listOpen ] );
+	useEffect( () => writePref( 'sidebarWidth', sidebarWidth ), [ sidebarWidth ] );
 	useEffect( () => writePref( 'previewOpen', previewOpen ), [ previewOpen ] );
 	useEffect( () => writePref( 'previewHeight', previewHeight ), [ previewHeight ] );
 
@@ -166,6 +257,10 @@ export default function App() {
 
 		const reselected = selectionPath ? nodeAtPath( nextDoc.fields, selectionPath ) : null;
 		setSelectedId( reselected ? reselected.id : null );
+
+		if ( ! reselected ) {
+			setFieldOpen( false );
+		}
 	}, [] );
 
 	useEffect( () => {
@@ -190,6 +285,13 @@ export default function App() {
 	const currentSig = useMemo( () => ( doc ? signature( doc, code ) : null ), [ doc, code ] );
 	const isDirty = !! doc && currentSig !== savedSig;
 	const validation = useMemo( () => ( doc ? validateDocument( doc ) : { errors: [] } ), [ doc ] );
+
+	// Undo or a reload can remove the open field; go back to the list then.
+	useEffect( () => {
+		if ( fieldOpen && doc && ( ! selectedId || ! findNode( doc.fields, selectedId ) ) ) {
+			setFieldOpen( false );
+		}
+	}, [ fieldOpen, doc, selectedId ] );
 
 	useEffect( () => {
 		const warn = ( event ) => {
@@ -267,7 +369,7 @@ export default function App() {
 
 			if ( firstFieldError ) {
 				setSidebarTab( 'fields' );
-				setSelectedId( firstFieldError.id );
+				openField( firstFieldError.id );
 			}
 
 			return;
@@ -403,6 +505,48 @@ export default function App() {
 		[ doc, code ]
 	);
 
+	// Check the template once typing pauses, so half-typed tags don't flash warnings.
+	const [ checkedHtml, setCheckedHtml ] = useState( null );
+
+	useEffect( () => {
+		const timer = window.setTimeout( () => setCheckedHtml( code.module_html ), checkedHtml === null ? 0 : 700 );
+		return () => window.clearTimeout( timer );
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [ code.module_html ] );
+
+	const htmlProblems = useMemo(
+		// Keeps the last result while typing, so the list doesn't jump on every key.
+		() => ( doc && checkedHtml ? checkTemplate( checkedHtml, doc.fields ) : [] ),
+		[ checkedHtml, doc ]
+	);
+
+	// Tint the lines with tag problems in the HTML editor.
+	useEffect( () => {
+		const editor = htmlEditorRef.current;
+
+		if ( ! editor ) {
+			return undefined;
+		}
+
+		const handles = [ ...new Set( htmlProblems.map( ( problem ) => problem.line - 1 ) ) ]
+			.filter( ( line ) => line < editor.lineCount() )
+			.map( ( line ) => editor.addLineClass( line, 'background', 'scmb-cm-problem' ) );
+
+		return () => handles.forEach( ( handle ) => editor.removeLineClass( handle, 'background', 'scmb-cm-problem' ) );
+	}, [ htmlProblems, htmlEditorReady ] );
+
+	const jumpToHtml = ( line, ch ) => {
+		const editor = htmlEditorRef.current;
+
+		if ( ! editor ) {
+			return;
+		}
+
+		editor.focus();
+		editor.setCursor( { line: line - 1, ch } );
+		editor.scrollIntoView( null, 60 );
+	};
+
 	if ( loadError ) {
 		return (
 			<div className="scmb-app scmb-app--message">
@@ -458,7 +602,10 @@ export default function App() {
 					<button
 						type="button"
 						className="scmb-modules-collapsed"
-						onClick={ () => setListOpen( true ) }
+						onClick={ () => {
+							listAutoHidden.current = false;
+							setListOpen( true );
+						} }
 						aria-label={ __( 'Show module list', 'secure-custom-module-builder' ) }
 						title={ __( 'Show module list', 'secure-custom-module-builder' ) }
 					>
@@ -473,8 +620,11 @@ export default function App() {
 							onChange={ ( key, value ) => setCode( ( current ) => ( { ...current, [ key ]: value } ) ) }
 							onHtmlReady={ ( editor ) => {
 								htmlEditorRef.current = editor;
+								setHtmlEditorReady( true );
 							} }
 							htmlOpenRequest={ htmlOpenRequest }
+							htmlProblems={ htmlProblems }
+							onJumpTo={ jumpToHtml }
 							jsNotice={
 								! jsApproved && String( code.module_js ).trim()
 									? config.canApproveScripts
@@ -494,7 +644,13 @@ export default function App() {
 					) : null }
 				</main>
 
-				<aside className="scmb-sidebar" aria-label={ __( 'Module fields and settings', 'secure-custom-module-builder' ) }>
+				<SidebarResizer width={ sidebarWidth } onResize={ setSidebarWidth } />
+
+				<aside
+					className="scmb-sidebar"
+					style={ { flexBasis: sidebarWidth } }
+					aria-label={ __( 'Module fields and settings', 'secure-custom-module-builder' ) }
+				>
 					<div className="scmb-tabs" role="tablist">
 						{ [
 							[ 'fields', __( 'Fields', 'secure-custom-module-builder' ) ],
@@ -526,7 +682,9 @@ export default function App() {
 								fields={ doc.fields }
 								onFieldsChange={ onFieldsChange }
 								selectedId={ selectedId }
-								onSelect={ setSelectedId }
+								fieldOpen={ fieldOpen }
+								onSelect={ openField }
+								onBack={ () => setFieldOpen( false ) }
 								errors={ visibleErrors }
 								isSavedModule={ !! moduleId }
 								onInsertSnippet={ insertSnippet }

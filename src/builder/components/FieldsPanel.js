@@ -3,7 +3,7 @@
  * and the selected field's settings.
  */
 import { __, sprintf } from '@wordpress/i18n';
-import { useMemo, useState } from '@wordpress/element';
+import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import { Button } from '@wordpress/components';
 import {
 	DndContext,
@@ -94,6 +94,7 @@ function TreeRow( { item, depth, selected, hasError, onSelect, indicatorDepth } 
 	return (
 		<li
 			ref={ setNodeRef }
+			data-field-id={ item.id }
 			className={
 				'scmb-tree__item' +
 				( selected ? ' is-selected' : '' ) +
@@ -181,13 +182,31 @@ function EndZone( { isEmpty, active } ) {
  * @param {Object[]} props.fields          Field tree.
  * @param {Function} props.onFieldsChange  ( updater, key? ) => void.
  * @param {?string}  props.selectedId      Selected field id.
- * @param {Function} props.onSelect        Select a field id (or null).
+ * @param {boolean}  props.fieldOpen       Whether the selected field's settings fill the panel.
+ * @param {Function} props.onSelect        Open a field id's settings (or null to close and deselect).
+ * @param {Function} props.onBack          Return to the list, keeping the selection.
  * @param {Object[]} props.errors          Validation errors.
  * @param {boolean}  props.isSavedModule   Whether the module exists on the server.
  * @param {Function} props.onInsertSnippet Insert a snippet into the HTML editor.
  */
-export default function FieldsPanel( { fields, onFieldsChange, selectedId, onSelect, errors, isSavedModule, onInsertSnippet } ) {
+export default function FieldsPanel( { fields, onFieldsChange, selectedId, fieldOpen, onSelect, onBack, errors, isSavedModule, onInsertSnippet } ) {
+	const rootRef = useRef( null );
+	const wasOpen = useRef( fieldOpen );
 	const [ paletteOpen, setPaletteOpen ] = useState( fields.length === 0 );
+
+	// Coming back from a field's settings: put focus on that field's row again.
+	useEffect( () => {
+		if ( wasOpen.current && ! fieldOpen && selectedId && rootRef.current ) {
+			const row = rootRef.current.querySelector( `[data-field-id="${ selectedId }"] .scmb-tree__label` );
+
+			if ( row ) {
+				row.scrollIntoView( { block: 'nearest' } );
+				row.focus( { preventScroll: true } );
+			}
+		}
+
+		wasOpen.current = fieldOpen;
+	}, [ fieldOpen, selectedId ] );
 	const [ activeId, setActiveId ] = useState( null );
 	const [ overId, setOverId ] = useState( null );
 	const [ offsetLeft, setOffsetLeft ] = useState( 0 );
@@ -322,8 +341,26 @@ export default function FieldsPanel( { fields, onFieldsChange, selectedId, onSel
 		return found ? found.node.label || templateName( found.node ) || __( 'Untitled field', 'secure-custom-module-builder' ) : '';
 	} )();
 
+	if ( fieldOpen && selected ) {
+		return (
+			<div className="scmb-fields">
+				<FieldInspector
+					key={ selected.node.id }
+					fields={ fields }
+					location={ selected }
+					onFieldsChange={ onFieldsChange }
+					onSelect={ onSelect }
+					onBack={ onBack }
+					errors={ errors.filter( ( error ) => error.id === selected.node.id ) }
+					isSavedModule={ isSavedModule }
+					onInsertSnippet={ onInsertSnippet }
+				/>
+			</div>
+		);
+	}
+
 	return (
-		<div className={ 'scmb-fields' + ( selected ? ' has-selection' : '' ) }>
+		<div className="scmb-fields" ref={ rootRef }>
 			<DndContext
 				sensors={ sensors }
 				collisionDetection={ closestCenter }
@@ -390,7 +427,7 @@ export default function FieldsPanel( { fields, onFieldsChange, selectedId, onSel
 										depth={ isActive && projected ? projected.depth : item.depth }
 										selected={ item.id === selectedId }
 										hasError={ errorIds.has( item.id ) }
-										onSelect={ ( id ) => onSelect( id === selectedId ? null : id ) }
+										onSelect={ onSelect }
 										indicatorDepth={ showPaletteIndicator ? projected.depth : null }
 									/>
 								);
@@ -415,23 +452,6 @@ export default function FieldsPanel( { fields, onFieldsChange, selectedId, onSel
 					) : null }
 				</DragOverlay>
 			</DndContext>
-
-			{ selected ? (
-				<FieldInspector
-					key={ selected.node.id }
-					location={ selected }
-					onFieldsChange={ onFieldsChange }
-					onSelect={ onSelect }
-					errors={ errors.filter( ( error ) => error.id === selected.node.id ) }
-					isSavedModule={ isSavedModule }
-					onInsertSnippet={ onInsertSnippet }
-				/>
-			) : (
-				<div className="scmb-inspector scmb-inspector--empty">
-					<Dashicon icon="admin-generic" />
-					<p>{ __( 'Select a field to edit its settings.', 'secure-custom-module-builder' ) }</p>
-				</div>
-			) }
 		</div>
 	);
 }
